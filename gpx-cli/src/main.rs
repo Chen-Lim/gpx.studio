@@ -18,7 +18,7 @@ struct Cli {
     #[arg(long, global = true, env = "GPX_CLI_CONFIG")]
     config: Option<PathBuf>,
 
-    /// Data directory for offline regions and DEM tile cache.
+    /// Data directory for offline region packs.
     #[arg(long, global = true, env = "GPX_CLI_DATA_DIR")]
     data_dir: Option<PathBuf>,
 

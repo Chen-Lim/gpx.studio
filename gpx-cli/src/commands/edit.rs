@@ -164,7 +164,7 @@ pub struct ClipArgs {
     pub bbox: BBox,
 
     /// Remove points OUTSIDE the bounding box instead of inside.
-    #[arg(long, alias = "outside")]
+    #[arg(long, visible_alias = "outside")]
     pub invert: bool,
 
     /// Remove matching trackpoints (if neither --trackpoints nor --waypoints is given, both are enabled).

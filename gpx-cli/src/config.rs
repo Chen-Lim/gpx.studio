@@ -80,11 +80,6 @@ impl Config {
         self.data_dir.join("regions")
     }
 
-    /// Directory containing cached online DEM tiles (`<data_dir>/dem-cache`).
-    pub fn dem_cache_dir(&self) -> PathBuf {
-        self.data_dir.join("dem-cache")
-    }
-
     /// Loads configuration from file (explicit `--config`, `GPX_CLI_CONFIG`, or default XDG path),
     /// then applies environment variable overrides and optional CLI `--data-dir` override.
     pub fn load(config_path: Option<&Path>, data_dir_override: Option<&Path>) -> CliResult<Self> {

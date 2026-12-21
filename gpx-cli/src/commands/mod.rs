@@ -1,7 +1,4 @@
 //! CLI subcommand definitions and dispatch for `gpx-cli`.
-//!
-//! Wave 3 hook point: add `Route`, `Match`, `Elevation`, and `Region` variants to [`Commands`]
-//! and wire them in [`dispatch`].
 
 pub mod config_cmd;
 pub mod edit;
@@ -739,7 +736,6 @@ mod tests {
         let cfg = Config::default();
         let paths = build_config_paths(&cfg);
         assert_eq!(paths.regions_dir, cfg.data_dir.join("regions"));
-        assert_eq!(paths.dem_cache_dir, cfg.data_dir.join("dem-cache"));
     }
 
     #[test]

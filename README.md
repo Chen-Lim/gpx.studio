@@ -100,7 +100,7 @@ EOF
 | `info` | | Inspect file structure, track/route/segment/waypoint counts, bbox, and extensions |
 | `stats` | | Full statistics (`--slice`, `--points`, `--slope-segments`, sensors, OSM categories) |
 | `simplify` | `reduce` | Douglas-Peucker simplification (`--tolerance <m>` or `--max-points <n>`) |
-| `clip` | `clean` | Remove trackpoints/waypoints inside (or `--outside`) `--bbox` |
+| `clip` | `clean` | Remove trackpoints/waypoints inside (or `--invert` / `--outside`) `--bbox` |
 | `crop` | | Keep trackpoints in inclusive index range `--start .. --end` |
 | `split` | | Split at index `--at` (`--level file\|route\|track\|segment`) |
 | `merge` | | Merge multiple GPX files or tracks/segments (`--kind traces\|tracks`, `--remove-gaps`) |

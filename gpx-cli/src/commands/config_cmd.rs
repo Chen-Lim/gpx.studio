@@ -50,7 +50,6 @@ pub struct ConfigPathOutput {
     pub config_exists: bool,
     pub data_dir: PathBuf,
     pub regions_dir: PathBuf,
-    pub dem_cache_dir: PathBuf,
 }
 
 pub fn run_config(args: ConfigArgs, config: &Config, output: OutputMode) -> CliResult<()> {
@@ -72,7 +71,7 @@ pub fn run_config(args: ConfigArgs, config: &Config, output: OutputMode) -> CliR
             let info = build_config_paths(config);
             print_result(output, &info, || {
                 format!(
-                    "config_path: {} ({})\ndata_dir: {}\nregions_dir: {}\ndem_cache_dir: {}",
+                    "config_path: {} ({})\ndata_dir: {}\nregions_dir: {}",
                     info.config_path.display(),
                     if info.config_exists {
                         "exists"
@@ -80,8 +79,7 @@ pub fn run_config(args: ConfigArgs, config: &Config, output: OutputMode) -> CliR
                         "not found"
                     },
                     info.data_dir.display(),
-                    info.regions_dir.display(),
-                    info.dem_cache_dir.display()
+                    info.regions_dir.display()
                 )
             })
         }
@@ -126,6 +124,5 @@ pub fn build_config_paths(config: &Config) -> ConfigPathOutput {
         config_path,
         data_dir: config.data_dir.clone(),
         regions_dir: config.regions_dir(),
-        dem_cache_dir: config.dem_cache_dir(),
     }
 }

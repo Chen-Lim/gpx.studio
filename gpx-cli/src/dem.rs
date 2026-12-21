@@ -793,7 +793,7 @@ mod tests {
         let err = online.elevation(46.5, 6.6).unwrap_err();
         assert_eq!(err.exit_code(), crate::types::exit_code::NETWORK);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        assert!(!cfg.dem_cache_dir().exists());
+        assert!(!cfg.data_dir.join("dem-cache").exists());
         assert!(!cfg.regions_dir().exists());
     }
 

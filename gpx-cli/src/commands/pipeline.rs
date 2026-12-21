@@ -89,8 +89,6 @@ impl From<&StepSelector> for SelectorArgs {
 }
 
 /// Ordered operations supported by `gpx-cli pipeline`.
-///
-/// Wave 3 hook point: add `Elevation`, `Route`, `Match` variants here.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PipelineStep {
