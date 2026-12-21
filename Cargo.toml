@@ -1,18 +1,11 @@
 [workspace]
-members = ["gpx-rs", "wasm", "tauri"]
-# `cargo test` at the root only tests the engine: the others need their own tooling
+members = ["gpx-rs"]
 default-members = ["gpx-rs"]
 resolver = "3"
 
-# smaller binaries for the desktop app (and the wasm engine): no symbols, whole-program optimization,
+# smaller binaries: no symbols, whole-program optimization,
 # still optimized for speed (the default `opt-level = 3`).
-# no `panic = "abort"`: a panic in a command would close the app, and lose what is not saved
 [profile.release]
 strip = true
 lto = true
 codegen-units = 1
-
-# `wasm-opt` (in `wasm-pack`) reads the WebAssembly features of the module from a section that
-# stripping removes: without it, it rejects the bulk memory and float to int instructions
-[profile.release.package.gpx-wasm]
-strip = false
