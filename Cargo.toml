@@ -1,6 +1,6 @@
 [workspace]
-members = ["gpx-rs"]
-default-members = ["gpx-rs"]
+members = ["gpx-rs", "gpx-cli"]
+default-members = ["gpx-rs", "gpx-cli"]
 resolver = "3"
 
 # smaller binaries: no symbols, whole-program optimization,
