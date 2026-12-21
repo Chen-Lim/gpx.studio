@@ -1,113 +1,179 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/static/logo-dark.svg">
-    <img alt="Logo of gpx.studio." src="website/static/logo.svg" width="80%">
-  </picture>
-</p>
+# `gpx-cli`
 
-[**gpx.studio**](https://gpx.studio) is an online tool for creating and editing GPX files.
+A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/) — designed for both **AI Agents** (structured JSON output, semantic exit codes, stateless in-memory pipelines) and humans.
 
-![gpx.studio screenshot](website/src/lib/assets/img/docs/getting-started/interface.webp)
+## Features
 
-<p align="center">
-    The commercial satellite imagery in <b>gpx.studio</b> is provided by <a href="https://stadiamaps.com">Stadia Maps</a>.
-</p>
+- **Full `gpx-engine` GPX 1.1 toolkit**: inspect, compute elevation/slope/sensor/OSM statistics, simplify (`reduce`), clip (`clean`), crop, split, merge, extract, reverse, round-trip, loop-start, convert tracks/routes, shift/synthesize timestamps, manage waypoints, edit metadata/styles, and selectively strip extensions.
+- **Dual-mode Routing (`route`)**:
+  - **Offline**: Pure-Rust A* router on compact binary `RoadGraph` packs (`roads.bin`) with 8 activity profiles (`foot`, `bike`, `racing-bike`, `gravel-bike`, `mountain-bike`, `motorcycle`, `water`, `railway`).
+  - **Online**: GraphHopper (`foot`, `bike`, `racing-bike`, `gravel-bike`, `mountain-bike`, `motorcycle`) and BRouter (`water`, `railway`), matching `gpx.studio` defaults.
+  - **Straight-line (`--no-routing`)**: 50 m interpolation with optional DEM elevation draping.
+- **HMM Viterbi Map Matching (`match`)**:
+  - Newson & Krumm (2009) log-space Viterbi matcher snapping noisy GPS watch tracks onto OSM trails/roads.
+  - **Full sensor preservation**: projects timestamps (`<time>`), heart rate (`<gpxtpx:hr>`), cadence (`<gpxtpx:cad>`), temperature (`<gpxtpx:atemp>`), and power (`<gpxpx:PowerInWatts>`) onto the matched geometry alongside OSM `highway`, `surface`, `sac_scale`, and `mtb_scale` tags.
+  - Configurable gap handling (`--gap-strategy keep|route|strict`) and rich diagnostics (`matched_ratio`, `mean_error_m`, `max_error_m`, `unmatched_segments`).
+- **Terrarium DEM Elevation Engine (`elevation`)**:
+  - Bilinear interpolation on WebP/PNG Terrarium tiles from local SQLite region packs (`dem.sqlite`) or on-demand HTTPS (strictly in-memory; never writes ad-hoc tiles to disk).
+- **Offline Region Packs (`region`)**:
+  - Manage named offline packs (`manifest.json`, `dem.sqlite`, `roads.bin`) via Overpass/DEM tile download or local `.osm.pbf` import, with manual ETag/Last-Modified updates.
+- **Stateless In-Memory Pipelines (`pipeline`)**:
+  - Chain `match`, `calibrate_elevation`, `simplify`, `clip`, `time`, `metadata`, `waypoint_add`, `export`, etc. in one pass without intermediate files.
 
-<p align="center">
-    <a href="https://stadiamaps.com">
-        <picture>
-            <source media="(prefers-color-scheme: dark)" srcset="website/static/stadiamaps-dark.svg">
-            <img alt="Logo of Stadia Maps." src="website/static/stadiamaps.svg" height="64">
-        </picture>
-    </a>
-</p>
+## Build & Install
 
-## Contributing
-
-Please create an issue if you find a bug or have a feature request.
-
-Code contributions are also welcome. However, except for obvious bug fixes, please open an issue first to discuss the changes you would like to make.
-
-## Translation
-
-The website is translated by volunteers on a collaborative translation platform.
-You can help complete and improve the translations by joining the [Crowdin project](https://crowdin.com/project/gpxstudio).
-If you would like to start the translation in a new language, please contact me or create an issue.
-
-Any help is greatly appreciated!
-
-## Development
-
-The code is split into four parts:
-
-- `gpx-rs`: a Rust library for parsing and manipulating GPX files (the engine), and the interface to it that the next two share (`gpx_engine::api`),
-- `wasm`: the engine for the browser, compiled to WebAssembly,
-- `tauri`: the desktop app, which runs the engine natively,
-- `website`: the website itself, which is a [SvelteKit](https://kit.svelte.dev/) application. It also is the UI of the desktop app.
-
-You will need [Node.js](https://nodejs.org/), [Rust](https://rustup.rs/) and [wasm-pack](https://rustwasm.github.io/wasm-pack/) to build and run the website. See [`tauri`](tauri/README.md) for the desktop app.
-
-### Building the WebAssembly engine
+Requires Rust 1.85+ (edition 2024).
 
 ```bash
-cd wasm
-wasm-pack build --target bundler
+# Build release binary
+cargo build --release -p gpx-cli
+
+# Binary location
+./target/release/gpx-cli --help
+
+# Or install into ~/.cargo/bin
+cargo install --path gpx-cli
 ```
 
-### Running the website
+## Quickstart Examples
+
+### Scenario 1: Offline Hiking Route Planning + DEM Elevation Calibration
 
 ```bash
-cd website
-npm install
-npm run dev
+# 1. Download an offline region pack (DEM tiles + OSM road/trail graph)
+gpx-cli region fetch chamonix --center 45.9237,6.8694 --radius 10km
+
+# 2. Plan a hiking route offline, drape DEM elevations, and export GPX
+gpx-cli route \
+  --profile foot \
+  --offline \
+  --via 45.9237,6.8694 \
+  --via 45.9360,6.8950 \
+  --calibrate-elevation \
+  --name "Chamonix Valley Hike" \
+  -o hike.gpx
+
+# 3. Inspect structured statistics (JSON when piped or with --json)
+gpx-cli --json stats hike.gpx
 ```
 
-### Testing
-
-Each part has its own tests:
+### Scenario 2: Noisy Watch GPX Map Matching + Sensor Preservation + DEM Calibration
 
 ```bash
-cargo test                                # the engine (gpx-rs), from the root of the repository
-(cd wasm && wasm-pack test --node)        # the WebAssembly bindings
-npm test --prefix website                 # the website, once the WebAssembly engine is built
+# Snap drifting watch GPS track to OSM trails while preserving HR, cadence, temp, power, and timestamps
+gpx-cli --json match raw_watch.gpx \
+  --profile foot \
+  --radius 50 \
+  --gps-accuracy 15 \
+  --gap-strategy keep \
+  --calibrate-elevation \
+  -o cleaned_watch.gpx
 ```
 
-See [`tauri`](tauri/README.md) for the tests of the desktop app.
+### Multi-Step In-Memory Pipeline
 
-## Credits
+```bash
+cat <<'EOF' | gpx-cli --json pipeline --spec -
+{
+  "input": "raw_watch.gpx",
+  "output": "final.gpx",
+  "steps": [
+    { "op": "match", "profile": "foot", "mode": "auto", "radius": 50.0 },
+    { "op": "calibrate_elevation", "mode": "auto" },
+    { "op": "simplify", "tolerance": 5.0 },
+    { "op": "metadata", "name": "Cleaned Trail Run" },
+    { "op": "export", "time": true, "hr": true, "osm": true }
+  ]
+}
+EOF
+```
 
-This project has been made possible thanks to the following open source projects and services:
+## Command Reference
 
-- Development:
-    - [Svelte](https://github.com/sveltejs/svelte) and [SvelteKit](https://github.com/sveltejs/kit) — seamless development experience
-    - [MDsveX](https://github.com/pngwn/MDsveX) — allowing a Markdown-based documentation
-    - [Tauri](https://github.com/tauri-apps/tauri) – making a desktop app possible
-- Design:
-    - [shadcn-svelte](https://github.com/huntabyte/shadcn-svelte) — beautiful components
-    - [@lucide/svelte](https://github.com/lucide-icons/lucide/tree/main/packages/svelte) — beautiful icons
-    - [tailwindcss](https://github.com/tailwindlabs/tailwindcss) — easy styling
-    - [Chart.js](https://github.com/chartjs/Chart.js) — beautiful and fast charts
-- Logic:
-    - [SortableJS](https://github.com/SortableJS/Sortable) — creating a sortable file tree
-- Mapping:
-    - [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) — beautiful and fast interactive map rendering
-    - [GraphHopper](https://github.com/graphhopper/graphhopper) — powerful routing engine
-    - [OpenStreetMap](https://www.openstreetmap.org) — open map data used by most of the map layers, and by the routing engine
-    - [Mapterhorn](https://github.com/mapterhorn/mapterhorn) — high-quality open terrain data used by some map layers (including for 3D), and by the routing engine
-    - [Stadia Maps](https://stadiamaps.com) — commercial satellite imagery
-- Search:
-    - [DocSearch](https://github.com/algolia/docsearch) — search engine for the documentation
+| Command | Aliases | Description |
+| :--- | :--- | :--- |
+| `route` | | Plan point-to-point / multi-waypoint routes (`--profile`, `--via`, `--via-file`, `--no-routing`, `--back-to-start`, `--round-trip`, `--calibrate-elevation`) |
+| `match` | | HMM Viterbi map matching with sensor projection and optional DEM calibration |
+| `elevation calibrate` | `drape` | Drape DEM elevations onto a GPX file |
+| `elevation sample` | | Sample DEM elevation (meters) at one or more `--at lat,lon` points |
+| `region fetch\|import\|update\|list\|info\|verify\|remove` | | Manage named offline region packs (`dem.sqlite` + `roads.bin`) |
+| `info` | | Inspect file structure, track/route/segment/waypoint counts, bbox, and extensions |
+| `stats` | | Full statistics (`--slice`, `--points`, `--slope-segments`, sensors, OSM categories) |
+| `simplify` | `reduce` | Douglas-Peucker simplification (`--tolerance <m>` or `--max-points <n>`) |
+| `clip` | `clean` | Remove trackpoints/waypoints inside (or `--outside`) `--bbox` |
+| `crop` | | Keep trackpoints in inclusive index range `--start .. --end` |
+| `split` | | Split at index `--at` (`--level file\|route\|track\|segment`) |
+| `merge` | | Merge multiple GPX files or tracks/segments (`--kind traces\|tracks`, `--remove-gaps`) |
+| `extract` | | Extract tracks/segments into separate GPX files |
+| `reverse` | | Reverse track/segment direction |
+| `round-trip` | | Append reversed copy to form an out-and-back track |
+| `loop-start` | | Rotate closed loop start to `--index` |
+| `convert` | | Convert tracks/segments to routes or routes to tracks |
+| `time` | | Shift/scale timestamps or generate `--artificial` timestamps |
+| `waypoint list\|add\|edit\|move\|remove` | | Waypoint CRUD (0-based index or UUID) |
+| `metadata` | | Set track/file `--name` and `--desc` |
+| `style` | | Set display `--color`, `--opacity`, `--width` |
+| `export` | | Export GPX with selective stripping (`--no-time`, `--no-hr`, `--no-cad`, `--no-atemp`, `--no-power`, `--no-osm`) |
+| `pipeline` | | Run a JSON multi-step pipeline in memory |
+| `config show\|init\|path` | | Show, initialize, or locate configuration and data directories |
 
-## Integration
+## Offline Region Packs & Data Modes
 
-There are several ways to integrate **gpx.studio** into your website or tools:
+Each named region lives under `<data_dir>/regions/<name>/`:
 
-- **Embedding**: show your GPX files on an interactive map in your website. See the [documentation](https://gpx.studio/help/integration) to configure the map and generate the HTML code.
-- **Map object**: `window._map` gives access to the [MapLibre GL JS](https://maplibre.org/maplibre-gl-js/docs/) map instance.
-- **Extension API**: `window.gpxstudio` lets browser extensions add map overlays that appear in the layer menu like built-in ones. See [`extension-api.ts`](website/src/lib/components/map/layer-control/extension-api.ts) for the reference.
+- `manifest.json` — region bounding box, layer flags, tile/node/edge counts, timestamps.
+- `dem.sqlite` — SQLite Terrarium tile store with HTTP `ETag` / `Last-Modified` validators.
+- `roads.bin` — compact `postcard`-serialized OSM `RoadGraph`.
 
-To be notified about changes that may affect your integration, subscribe to [this discussion](https://github.com/gpxstudio/gpx.studio/discussions/410).
+Data modes (`--mode auto|offline|online`, or shorthand `--offline` / `--online`):
+
+- **`auto` (default)**: Uses matching local region packs first; falls back to in-memory HTTPS (never writes on-demand network tiles or Overpass graphs to disk).
+- **`offline`**: Strictly local only — never hits the network and exits with code `4` if no covering region pack is installed.
+- **`online`**: Bypasses local regions and queries remote endpoints in memory.
+
+> **Note on region updates**: `gpx-cli region update` is strictly manual (no background daemon or built-in scheduler). If you want periodic refreshes, invoke `gpx-cli region update --all` from an external hook such as `cron`, `systemd` timers, or an agent workflow.
+
+## Configuration & Environment Variables
+
+Default XDG locations:
+- Config file: `~/.config/gpx-cli/config.toml` (override via `--config` or `GPX_CLI_CONFIG`)
+- Data directory: `~/.local/share/gpx-cli` (override via `--data-dir` or `GPX_CLI_DATA_DIR`)
+
+Generate a default config with `gpx-cli config init`. Supported environment overrides:
+
+| Variable | Default |
+| :--- | :--- |
+| `GPX_CLI_CONFIG` | `~/.config/gpx-cli/config.toml` |
+| `GPX_CLI_DATA_DIR` | `~/.local/share/gpx-cli` |
+| `GPX_CLI_DEM_URL` | `https://tiles.gpx.studio/mapterhorn/{z}/{x}/{y}.webp` |
+| `GPX_CLI_GRAPHHOPPER_URL` | `https://graphhopper.gpx.studio/route` |
+| `GPX_CLI_BROUTER_URL` | `https://brouter.de/brouter` |
+| `GPX_CLI_OVERPASS_URL` | `https://overpass.gpx.studio/api/interpreter` |
+| `GPX_CLI_REMOTE_MATCH_URL` | *(unset — uses Overpass corridor + built-in Rust HMM)* |
+
+## Coordinate Conventions (WGS-84)
+
+- **Points (`--via`, `--at`, `--center`)**: `"lat,lon"` (e.g. `46.5197,6.6323`). JSON objects always use named `{ "lat": ..., "lon": ... }`.
+- **Bounding boxes (`--bbox`)**: GIS/GDAL order `"west,south,east,north"` (e.g. `6.50,46.45,6.75,46.60`).
+
+## Output Format & Semantic Exit Codes
+
+- `--format auto|json|text` (global; default `auto` emits JSON when stdout is not a TTY and human text on a TTY; `--json` is shorthand for `--format json`).
+- When a mutating command writes GPX to stdout (`-o -` or omitted `-o`), stdout contains **pure GPX XML** so commands can be piped cleanly.
+- JSON envelopes:
+  - Success (stdout): `{ "ok": true, "data": { ... } }`
+  - Error (stderr): `{ "ok": false, "error": { "code": "...", "message": "...", "exit_code": N } }`
+
+| Exit Code | Meaning |
+| :---: | :--- |
+| `0` | Success |
+| `1` | General / internal error |
+| `2` | Invalid input or CLI usage error |
+| `3` | File / I/O error |
+| `4` | Offline data missing (`--offline` with no covering region pack) |
+| `5` | Network / upstream API error |
+| `6` | Routing or map-matching failure |
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+MIT — see [LICENSE](LICENSE).
