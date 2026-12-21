@@ -28,7 +28,10 @@ pub trait DemProvider {
 
     /// Batch elevation lookup for a slice of coordinates.
     fn elevations(&self, coords: &[LatLon]) -> CliResult<Vec<f64>> {
-        coords.iter().map(|c| self.elevation(c.lat, c.lon)).collect()
+        coords
+            .iter()
+            .map(|c| self.elevation(c.lat, c.lon))
+            .collect()
     }
 }
 
@@ -97,7 +100,7 @@ pub fn decode_terrarium_rgb(r: u8, g: u8, b: u8) -> f64 {
 /// Encodes an elevation in meters into a Terrarium RGB pixel `(r, g, b)`.
 #[inline]
 pub fn encode_terrarium_rgb(elevation_m: f64) -> (u8, u8, u8) {
-    let shifted = (elevation_m + 32768.0).clamp(0.0, 65535.996_093_75);
+    let shifted = (elevation_m + 32_768.0).clamp(0.0, 65_535.996_093_75);
     let fixed = (shifted * 256.0).round() as u32;
     let r = ((fixed >> 16) & 0xFF) as u8;
     let g = ((fixed >> 8) & 0xFF) as u8;
@@ -170,7 +173,10 @@ impl DemTileStore {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path).map_err(|e| {
-            CliError::FileError(format!("failed to open DEM sqlite '{}': {e}", path.display()))
+            CliError::FileError(format!(
+                "failed to open DEM sqlite '{}': {e}",
+                path.display()
+            ))
         })?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS tiles (
@@ -238,7 +244,10 @@ impl DemTileStore {
             .map_err(|e| CliError::FileError(format!("DEM sqlite query error: {e}")))?;
         let row = stmt
             .query_row(params![i64::from(z), i64::from(x), i64::from(y)], |row| {
-                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
             })
             .optional()
             .map_err(|e| CliError::FileError(format!("DEM sqlite read error: {e}")))?;
@@ -246,6 +255,7 @@ impl DemTileStore {
     }
 
     /// Inserts or replaces a single tile row.
+    #[allow(clippy::too_many_arguments)]
     pub fn put_tile(
         &self,
         z: u8,
@@ -275,9 +285,18 @@ impl DemTileStore {
     }
 
     /// Inserts or replaces a batch of tiles inside a single transaction.
+    #[allow(clippy::type_complexity)]
     pub fn put_tiles_batch(
         &mut self,
-        tiles: &[(u8, u32, u32, Vec<u8>, Option<String>, Option<String>, String)],
+        tiles: &[(
+            u8,
+            u32,
+            u32,
+            Vec<u8>,
+            Option<String>,
+            Option<String>,
+            String,
+        )],
     ) -> CliResult<()> {
         let tx = self
             .conn
@@ -432,7 +451,11 @@ impl DualModeDemProvider {
 
     /// Tries to resolve a tile from installed local regions covering `pt`.
     /// Returns `Ok(Some((zoom, tile_x, tile_y, img)))` if found locally.
-    fn try_load_local_for_point(&self, pt: LatLon) -> CliResult<Option<(u8, u32, u32, Arc<RgbImage>)>> {
+    #[allow(clippy::type_complexity)]
+    fn try_load_local_for_point(
+        &self,
+        pt: LatLon,
+    ) -> CliResult<Option<(u8, u32, u32, Arc<RgbImage>)>> {
         for region in &self.local_regions {
             if !region.manifest.bbox.contains(pt) {
                 continue;
@@ -560,15 +583,10 @@ impl DemProvider for DualModeDemProvider {
 
         if !missing_remote.is_empty() {
             let to_fetch: Vec<(u8, u32, u32)> = missing_remote.into_iter().collect();
-            let fetched: CliResult<Vec<((u8, u32, u32), Arc<RgbImage>)>> = to_fetch
-                .par_iter()
-                .map(|&(z, x, y)| {
-                    let img = self.fetch_remote_tile(z, x, y)?;
-                    Ok(((z, x, y), img))
-                })
-                .collect();
-            // Tiles were already inserted into mem_cache inside fetch_remote_tile.
-            let _ = fetched?;
+            to_fetch.par_iter().try_for_each(|&(z, x, y)| {
+                let _ = self.fetch_remote_tile(z, x, y)?;
+                Ok::<(), CliError>(())
+            })?;
         }
 
         // Phase 3: Sample all coordinates from the in-memory tile cache.
@@ -645,10 +663,7 @@ mod tests {
         for &ele in &[-400.0, 0.0, 512.25, 2431.75, 8848.86] {
             let (r, g, b) = encode_terrarium_rgb(ele);
             let decoded = decode_terrarium_rgb(r, g, b);
-            assert!(
-                (decoded - ele).abs() < 0.01,
-                "ele={ele}, decoded={decoded}"
-            );
+            assert!((decoded - ele).abs() < 0.01, "ele={ele}, decoded={decoded}");
         }
 
         // 4x4 synthetic PNG tile with linear elevation ramp: ele(x, y) = 100 + 10*x + 20*y
@@ -680,9 +695,11 @@ mod tests {
     #[test]
     fn test_sqlite_store_and_dual_mode_offline_provider() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.data_dir = dir.path().to_path_buf();
-        cfg.dem_zoom = 12;
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+            dem_zoom: 12,
+            ..Default::default()
+        };
 
         // Create a local region "alps-test" with a synthetic DEM tile
         let region_dir = cfg.regions_dir().join("alps-test");
@@ -750,16 +767,21 @@ mod tests {
 
         // Point outside region fails cleanly in Offline mode with OfflineDataMissing
         let err = provider.elevation(48.8566, 2.3522).unwrap_err();
-        assert_eq!(err.exit_code(), crate::types::exit_code::OFFLINE_DATA_MISSING);
+        assert_eq!(
+            err.exit_code(),
+            crate::types::exit_code::OFFLINE_DATA_MISSING
+        );
     }
 
     #[test]
     fn test_strict_no_disk_writes_on_online_or_miss() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.data_dir = dir.path().to_path_buf();
-        cfg.dem_url = "http://127.0.0.1:1/tiles/{z}/{x}/{y}.png".to_owned();
-        cfg.http_timeout_secs = 1;
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+            dem_url: "http://127.0.0.1:1/tiles/{z}/{x}/{y}.png".to_owned(),
+            http_timeout_secs: 1,
+            ..Default::default()
+        };
 
         // Offline miss creates zero files
         let offline = DualModeDemProvider::new(&cfg, DataMode::Offline, None).unwrap();
@@ -805,10 +827,12 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.data_dir = dir.path().to_path_buf();
-        cfg.dem_url = format!("http://{addr}/tiles/{{z}}/{{x}}/{{y}}.png");
-        cfg.dem_zoom = 12;
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+            dem_url: format!("http://{addr}/tiles/{{z}}/{{x}}/{{y}}.png"),
+            dem_zoom: 12,
+            ..Default::default()
+        };
 
         let provider = DualModeDemProvider::new(&cfg, DataMode::Online, None).unwrap();
         let pt1 = LatLon {
@@ -838,9 +862,11 @@ mod tests {
     #[test]
     fn test_preferred_region_priority() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.data_dir = dir.path().to_path_buf();
-        cfg.dem_zoom = 12;
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+            dem_zoom: 12,
+            ..Default::default()
+        };
 
         let pt = LatLon {
             lat: 46.5197,

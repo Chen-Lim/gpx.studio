@@ -324,7 +324,13 @@ pub struct SplitArgs {
     pub level: SplitLevel,
 
     /// Output path (for `file` level: directory or stem pattern; for others: GPX file or `-`).
-    #[arg(short = 'o', long = "out", alias = "output-file", conflicts_with = "in_place")]
+    #[arg(
+        short = 'o',
+        long = "output",
+        alias = "out",
+        alias = "output-file",
+        conflicts_with = "in_place"
+    )]
     pub out: Option<String>,
 
     /// Overwrite input file in place (for `route`, `track`, or `segment` levels).
@@ -542,11 +548,10 @@ pub struct MergeArgs {
 }
 
 pub fn run_merge(args: MergeArgs, output: OutputMode) -> CliResult<()> {
-    let first_input = args
-        .inputs
-        .first()
-        .cloned()
-        .ok_or_else(|| CliError::InvalidInput("at least one input file is required".to_owned()))?;
+    let first_input =
+        args.inputs.first().cloned().ok_or_else(|| {
+            CliError::InvalidInput("at least one input file is required".to_owned())
+        })?;
     let target = resolve_output_target(&first_input, &args.out)?;
 
     let (mut engine, ids) = load_multiple_files(&args.inputs)?;
@@ -623,7 +628,7 @@ pub struct ExtractArgs {
     pub selector: SelectorArgs,
 
     /// Output directory for extracted GPX files (default: current directory).
-    #[arg(short = 'o', long = "out", alias = "output-dir")]
+    #[arg(short = 'o', long = "output", alias = "out", alias = "output-dir")]
     pub out: Option<PathBuf>,
 }
 
@@ -909,15 +914,11 @@ pub fn apply_time(
     let global = &engine.statistics().global;
     let start_ms = match start {
         Some(raw) => parse_rfc3339_ms(raw)?,
-        None => global
-            .start_time
-            .map(|t| t as f64)
-            .ok_or_else(|| {
-                CliError::InvalidInput(
-                    "--start <RFC3339> is required when the GPX has no existing timestamps"
-                        .to_owned(),
-                )
-            })?,
+        None => global.start_time.map(|t| t as f64).ok_or_else(|| {
+            CliError::InvalidInput(
+                "--start <RFC3339> is required when the GPX has no existing timestamps".to_owned(),
+            )
+        })?,
     };
 
     if artificial {

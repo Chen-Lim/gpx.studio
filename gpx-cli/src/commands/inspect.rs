@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use clap::Args;
-use gpx_engine::api::queries;
 use gpx_engine::FileId;
+use gpx_engine::api::queries;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -407,10 +407,7 @@ fn category_breakdown(
 
     for i in 0..starts.len() {
         let iv_start = starts[i] as usize;
-        let iv_end = starts
-            .get(i + 1)
-            .map(|&s| s as usize)
-            .unwrap_or(total_len);
+        let iv_end = starts.get(i + 1).map(|&s| s as usize).unwrap_or(total_len);
         // Clamp interval to [slice_start, slice_end_incl]
         let a = iv_start.max(slice_start);
         let b = iv_end.min(slice_end_incl + 1);
@@ -543,7 +540,8 @@ pub fn build_stats(
         let atemps = queries::atemp(engine);
         let powers = queries::power(engine);
         let finite_at = |buf: Option<&[f64]>, idx: usize| -> Option<f64> {
-            buf.and_then(|b| b.get(idx).copied()).filter(|v| v.is_finite())
+            buf.and_then(|b| b.get(idx).copied())
+                .filter(|v| v.is_finite())
         };
         let mut pts = Vec::with_capacity(point_count);
         for idx in start_idx..end_excl {

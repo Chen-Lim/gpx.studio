@@ -24,10 +24,10 @@ struct Cli {
 
     /// Output format: auto (JSON when piped, text on TTY), json, or text.
     #[arg(long, global = true, value_enum, default_value_t = OutputMode::Auto)]
-    output: OutputMode,
+    format: OutputMode,
 
-    /// Shorthand for --output json.
-    #[arg(long, global = true, conflicts_with = "output")]
+    /// Shorthand for --format json.
+    #[arg(long, global = true, conflicts_with = "format")]
     json: bool,
 
     #[command(subcommand)]
@@ -39,7 +39,7 @@ fn main() -> ExitCode {
     let mode = if cli.json {
         OutputMode::Json
     } else {
-        cli.output
+        cli.format
     };
 
     let result = (|| {

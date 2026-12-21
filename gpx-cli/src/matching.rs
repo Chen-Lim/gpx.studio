@@ -165,9 +165,11 @@ pub fn match_trace_with_sensors(
 
     // 1. Offline or Auto: try local installed region pack first.
     if matches!(options.mode, DataMode::Offline | DataMode::Auto) {
-        if let Some((region_name, graph)) =
-            load_local_region_graph(&config.regions_dir(), &trace_bbox, options.region.as_deref())?
-        {
+        if let Some((region_name, graph)) = load_local_region_graph(
+            &config.regions_dir(),
+            &trace_bbox,
+            options.region.as_deref(),
+        )? {
             let mut result = match_on_graph(&graph, points, options)?;
             result.report.data_source = format!("local_region:{region_name}");
             return Ok(result);
@@ -462,17 +464,9 @@ pub fn match_on_graph(
             let (start_obs, start_cand) = sub.states[0];
             let start_attrs = graph.edge_attributes(&graph.edges[start_cand.edge_idx as usize]);
             if builder.is_empty()
-                || !same_location(
-                    builder.last_lat_lon().unwrap(),
-                    start_cand.projected,
-                    1e-7,
-                )
+                || !same_location(builder.last_lat_lon().unwrap(), start_cand.projected, 1e-7)
             {
-                builder.push_trace_point(
-                    start_cand.projected,
-                    &points[start_obs],
-                    start_attrs,
-                );
+                builder.push_trace_point(start_cand.projected, &points[start_obs], start_attrs);
             }
 
             for pair in sub.states.windows(2) {
@@ -503,7 +497,13 @@ pub fn match_on_graph(
                     ]
                 });
 
-                emit_interpolated_segment(&mut builder, &verts, &points[idx_a], &points[idx_b], true);
+                emit_interpolated_segment(
+                    &mut builder,
+                    &verts,
+                    &points[idx_a],
+                    &points[idx_b],
+                    true,
+                );
             }
 
             // Handle gap between this sub-sequence and the next sub-sequence (if any).
@@ -1624,7 +1624,10 @@ fn match_via_remote_api(
             r#"<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1"><trk><trkseg>"#,
         );
         for p in points {
-            gpx.push_str(&format!(r#"<trkpt lat="{}" lon="{}"></trkpt>"#, p.lat, p.lon));
+            gpx.push_str(&format!(
+                r#"<trkpt lat="{}" lon="{}"></trkpt>"#,
+                p.lat, p.lon
+            ));
         }
         gpx.push_str("</trkseg></trk></gpx>");
 
@@ -1738,7 +1741,10 @@ fn extract_remote_matched_coords(json: &serde_json::Value) -> CliResult<Vec<LatL
             if let Some(shape) = leg.get("shape").and_then(|s| s.as_str()) {
                 let decoded = decode_polyline(shape, 1e6);
                 for pt in decoded {
-                    if coords.last().is_none_or(|&prev| !same_location(prev, pt, 1e-7)) {
+                    if coords
+                        .last()
+                        .is_none_or(|&prev| !same_location(prev, pt, 1e-7))
+                    {
                         coords.push(pt);
                     }
                 }
@@ -1905,7 +1911,14 @@ mod tests {
         };
 
         // Edge 0: 0 <-> 1 (main foot+bike trail)
-        add_edge(0, 1, hw_path, surf_dirt, sac_t2, access::FOOT | access::BIKE);
+        add_edge(
+            0,
+            1,
+            hw_path,
+            surf_dirt,
+            sac_t2,
+            access::FOOT | access::BIKE,
+        );
         // Edge 1: 1 <-> 2 (north foot trail, private=false)
         add_edge(1, 2, hw_path, surf_gravel, sac_t3, access::FOOT);
         // Edge 2: 1 <-> 3 (east track, foot+bike, private)
@@ -1930,15 +1943,63 @@ mod tests {
         // Noisy GPS observations walking east along edge 0 (lat ~ 46.5100) then turning north
         // along edge 1 (lon ~ 6.6140), with ±15–22m perpendicular jitter (~0.00015-0.00020 deg).
         let trace = vec![
-            TracePoint { lat: 46.51015, lon: 6.6105, ele: Some(500.0), time_ms: Some(0), ..Default::default() },
-            TracePoint { lat: 46.50985, lon: 6.6115, ele: Some(505.0), time_ms: Some(60_000), ..Default::default() },
-            TracePoint { lat: 46.51018, lon: 6.6125, ele: Some(510.0), time_ms: Some(120_000), ..Default::default() },
-            TracePoint { lat: 46.50982, lon: 6.6135, ele: Some(515.0), time_ms: Some(180_000), ..Default::default() },
+            TracePoint {
+                lat: 46.51015,
+                lon: 6.6105,
+                ele: Some(500.0),
+                time_ms: Some(0),
+                ..Default::default()
+            },
+            TracePoint {
+                lat: 46.50985,
+                lon: 6.6115,
+                ele: Some(505.0),
+                time_ms: Some(60_000),
+                ..Default::default()
+            },
+            TracePoint {
+                lat: 46.51018,
+                lon: 6.6125,
+                ele: Some(510.0),
+                time_ms: Some(120_000),
+                ..Default::default()
+            },
+            TracePoint {
+                lat: 46.50982,
+                lon: 6.6135,
+                ele: Some(515.0),
+                time_ms: Some(180_000),
+                ..Default::default()
+            },
             // Turn north along edge 1:
-            TracePoint { lat: 46.5106, lon: 6.61420, ele: Some(530.0), time_ms: Some(240_000), ..Default::default() },
-            TracePoint { lat: 46.5114, lon: 6.61380, ele: Some(550.0), time_ms: Some(300_000), ..Default::default() },
-            TracePoint { lat: 46.5122, lon: 6.61418, ele: Some(570.0), time_ms: Some(360_000), ..Default::default() },
-            TracePoint { lat: 46.5128, lon: 6.61385, ele: Some(585.0), time_ms: Some(420_000), ..Default::default() },
+            TracePoint {
+                lat: 46.5106,
+                lon: 6.61420,
+                ele: Some(530.0),
+                time_ms: Some(240_000),
+                ..Default::default()
+            },
+            TracePoint {
+                lat: 46.5114,
+                lon: 6.61380,
+                ele: Some(550.0),
+                time_ms: Some(300_000),
+                ..Default::default()
+            },
+            TracePoint {
+                lat: 46.5122,
+                lon: 6.61418,
+                ele: Some(570.0),
+                time_ms: Some(360_000),
+                ..Default::default()
+            },
+            TracePoint {
+                lat: 46.5128,
+                lon: 6.61385,
+                ele: Some(585.0),
+                time_ms: Some(420_000),
+                ..Default::default()
+            },
         ];
 
         let opts = MatchOptions {
@@ -1969,12 +2030,33 @@ mod tests {
             .iter()
             .zip(matched.path.lng.iter())
             .any(|(&lat, &lon)| (lat - 46.5100).abs() < 1e-6 && (lon - 6.6140).abs() < 1e-6);
-        assert!(has_corner, "expected L-corner junction node in matched path");
+        assert!(
+            has_corner,
+            "expected L-corner junction node in matched path"
+        );
 
         // Verify OSM attributes from both edges are attached.
-        assert!(matched.path.highway.iter().any(|h| h.as_deref() == Some("path")));
-        assert!(matched.path.surface.iter().any(|s| s.as_deref() == Some("dirt")));
-        assert!(matched.path.surface.iter().any(|s| s.as_deref() == Some("gravel")));
+        assert!(
+            matched
+                .path
+                .highway
+                .iter()
+                .any(|h| h.as_deref() == Some("path"))
+        );
+        assert!(
+            matched
+                .path
+                .surface
+                .iter()
+                .any(|s| s.as_deref() == Some("dirt"))
+        );
+        assert!(
+            matched
+                .path
+                .surface
+                .iter()
+                .any(|s| s.as_deref() == Some("gravel"))
+        );
         assert!(
             matched
                 .path
@@ -2090,7 +2172,11 @@ mod tests {
         let routed = match_on_graph(&g, &trace, &route_opts).unwrap();
         assert!(routed.report.unmatched_segments.is_empty());
         assert!(
-            !routed.path.lat.iter().any(|&lat| (lat - 46.5070).abs() < 1e-6),
+            !routed
+                .path
+                .lat
+                .iter()
+                .any(|&lat| (lat - 46.5070).abs() < 1e-6),
             "GapStrategy::Route should bridge along road instead of keeping off-trail points"
         );
     }
@@ -2142,12 +2228,24 @@ mod tests {
 
         // Compute expected arc-length fraction at corner.
         let d1 = haversine_meters(
-            LatLon { lat: 46.5100, lon: 6.6120 },
-            LatLon { lat: 46.5100, lon: 6.6140 },
+            LatLon {
+                lat: 46.5100,
+                lon: 6.6120,
+            },
+            LatLon {
+                lat: 46.5100,
+                lon: 6.6140,
+            },
         );
         let d2 = haversine_meters(
-            LatLon { lat: 46.5100, lon: 6.6140 },
-            LatLon { lat: 46.5115, lon: 6.6140 },
+            LatLon {
+                lat: 46.5100,
+                lon: 6.6140,
+            },
+            LatLon {
+                lat: 46.5115,
+                lon: 6.6140,
+            },
         );
         let frac = d1 / (d1 + d2);
 
@@ -2169,8 +2267,14 @@ mod tests {
 
         // 1. Points directly on the parallel bike-only lane (lat 46.5105, edge 3).
         let bike_lane_trace = vec![
-            TracePoint::from_lat_lon(LatLon { lat: 46.5105, lon: 6.6110 }),
-            TracePoint::from_lat_lon(LatLon { lat: 46.5105, lon: 6.6130 }),
+            TracePoint::from_lat_lon(LatLon {
+                lat: 46.5105,
+                lon: 6.6110,
+            }),
+            TracePoint::from_lat_lon(LatLon {
+                lat: 46.5105,
+                lon: 6.6130,
+            }),
         ];
 
         // With search_radius 30m: Bike matches edge 3 ("cycleway"), Foot cannot match edge 3!
@@ -2194,8 +2298,14 @@ mod tests {
 
         // 2. Points on the private east track (edge 2: 1 <-> 3, lat 46.5100, lon 6.615..6.617).
         let private_trace = vec![
-            TracePoint::from_lat_lon(LatLon { lat: 46.5100, lon: 6.6155 }),
-            TracePoint::from_lat_lon(LatLon { lat: 46.5100, lon: 6.6170 }),
+            TracePoint::from_lat_lon(LatLon {
+                lat: 46.5100,
+                lon: 6.6155,
+            }),
+            TracePoint::from_lat_lon(LatLon {
+                lat: 46.5100,
+                lon: 6.6170,
+            }),
         ];
 
         let no_private = MatchOptions {
@@ -2225,8 +2335,14 @@ mod tests {
         };
 
         let pts = vec![
-            LatLon { lat: 46.5100, lon: 6.6110 },
-            LatLon { lat: 46.5100, lon: 6.6130 },
+            LatLon {
+                lat: 46.5100,
+                lon: 6.6110,
+            },
+            LatLon {
+                lat: 46.5100,
+                lon: 6.6130,
+            },
         ];
         let offline_opts = MatchOptions {
             mode: DataMode::Offline,
@@ -2235,7 +2351,10 @@ mod tests {
 
         // Missing region -> CliError::OfflineDataMissing.
         let err = match_trace(&cfg, &pts, &offline_opts).unwrap_err();
-        assert_eq!(err.exit_code(), crate::types::exit_code::OFFLINE_DATA_MISSING);
+        assert_eq!(
+            err.exit_code(),
+            crate::types::exit_code::OFFLINE_DATA_MISSING
+        );
 
         // Now install a canonical local region pack under `<regions_dir>/alps-test/`.
         let region_dir = cfg.regions_dir().join("alps-test");

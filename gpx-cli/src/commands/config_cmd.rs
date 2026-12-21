@@ -74,7 +74,11 @@ pub fn run_config(args: ConfigArgs, config: &Config, output: OutputMode) -> CliR
                 format!(
                     "config_path: {} ({})\ndata_dir: {}\nregions_dir: {}\ndem_cache_dir: {}",
                     info.config_path.display(),
-                    if info.config_exists { "exists" } else { "not found" },
+                    if info.config_exists {
+                        "exists"
+                    } else {
+                        "not found"
+                    },
                     info.data_dir.display(),
                     info.regions_dir.display(),
                     info.dem_cache_dir.display()

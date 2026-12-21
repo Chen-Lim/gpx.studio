@@ -326,7 +326,10 @@ pub fn verify_region(regions_dir: &Path, name: &str) -> CliResult<RegionVerifyRe
             graph_version: None,
             graph_nodes: None,
             graph_edges: None,
-            errors: vec![format!("region directory '{}' does not exist", region_dir.display())],
+            errors: vec![format!(
+                "region directory '{}' does not exist",
+                region_dir.display()
+            )],
         });
     }
 
@@ -556,18 +559,9 @@ where
     {
         flags |= match hw {
             "motorway" | "motorway_link" | "trunk" | "trunk_link" => access::MOTOR,
-            "primary"
-            | "primary_link"
-            | "secondary"
-            | "secondary_link"
-            | "tertiary"
-            | "tertiary_link"
-            | "unclassified"
-            | "residential"
-            | "living_street"
-            | "service"
-            | "road"
-            | "track" => access::FOOT | access::BIKE | access::MOTOR,
+            "primary" | "primary_link" | "secondary" | "secondary_link" | "tertiary"
+            | "tertiary_link" | "unclassified" | "residential" | "living_street" | "service"
+            | "road" | "track" => access::FOOT | access::BIKE | access::MOTOR,
             "cycleway" => access::BIKE,
             "footway" | "pedestrian" | "steps" => access::FOOT,
             "path" | "bridleway" => access::FOOT | access::BIKE,
@@ -870,10 +864,7 @@ pub fn import_pbf_road_graph(pbf_path: &Path, clip_bbox: Option<BBox>) -> CliRes
     let mut needed_nodes: HashSet<i64> = HashSet::new();
 
     let reader1 = ElementReader::from_path(pbf_path).map_err(|e| {
-        CliError::FileError(format!(
-            "failed to open PBF '{}': {e}",
-            pbf_path.display()
-        ))
+        CliError::FileError(format!("failed to open PBF '{}': {e}", pbf_path.display()))
     })?;
     reader1
         .for_each(|element| {
@@ -980,7 +971,15 @@ fn fetch_dem_tiles_into_db(
     let client = build_http_client(config)?;
     let fetched_at = Utc::now().to_rfc3339();
 
-    type FetchedTile = (u8, u32, u32, Vec<u8>, Option<String>, Option<String>, String);
+    type FetchedTile = (
+        u8,
+        u32,
+        u32,
+        Vec<u8>,
+        Option<String>,
+        Option<String>,
+        String,
+    );
     let results: CliResult<Vec<FetchedTile>> = tiles
         .par_iter()
         .map(|&(x, y)| {
@@ -1151,7 +1150,15 @@ pub fn update_region(
 
             enum TileOutcome {
                 Unchanged,
-                Updated(u8, u32, u32, Vec<u8>, Option<String>, Option<String>, String),
+                Updated(
+                    u8,
+                    u32,
+                    u32,
+                    Vec<u8>,
+                    Option<String>,
+                    Option<String>,
+                    String,
+                ),
             }
 
             let outcomes: CliResult<Vec<TileOutcome>> = tile_validators
@@ -1330,7 +1337,10 @@ fn write_manifest_file(path: &Path, manifest: &RegionManifest) -> CliResult<()> 
     let raw = serde_json::to_string_pretty(manifest)
         .map_err(|e| CliError::General(format!("failed to serialize manifest: {e}")))?;
     fs::write(path, raw).map_err(|e| {
-        CliError::FileError(format!("failed to write manifest '{}': {e}", path.display()))
+        CliError::FileError(format!(
+            "failed to write manifest '{}': {e}",
+            path.display()
+        ))
     })
 }
 
@@ -1547,7 +1557,15 @@ mod tests {
 
         let store = DemTileStore::open(&rdir.join(DEM_DB_FILE)).unwrap();
         store
-            .put_tile(12, 2123, 1448, b"dummy-tile", None, None, "2026-01-01T00:00:00Z")
+            .put_tile(
+                12,
+                2123,
+                1448,
+                b"dummy-tile",
+                None,
+                None,
+                "2026-01-01T00:00:00Z",
+            )
             .unwrap();
         drop(store);
 
@@ -1655,9 +1673,9 @@ mod tests {
                     let mut buf = [0u8; 2048];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    let has_inm = req
-                        .lines()
-                        .any(|l| l.to_ascii_lowercase().starts_with("if-none-match:") && l.contains("\"v1\""));
+                    let has_inm = req.lines().any(|l| {
+                        l.to_ascii_lowercase().starts_with("if-none-match:") && l.contains("\"v1\"")
+                    });
                     if has_inm {
                         let resp = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(resp.as_bytes());
@@ -1675,10 +1693,12 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.data_dir = dir.path().to_path_buf();
-        cfg.dem_url = format!("http://{addr}/tiles/{{z}}/{{x}}/{{y}}.webp");
-        cfg.dem_zoom = 12;
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+            dem_url: format!("http://{addr}/tiles/{{z}}/{{x}}/{{y}}.webp"),
+            dem_zoom: 12,
+            ..Default::default()
+        };
 
         // Tiny bbox covering exactly 1 tile at zoom 12
         let bbox = BBox::new(6.632, 46.519, 6.633, 46.520).unwrap();

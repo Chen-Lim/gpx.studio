@@ -263,7 +263,11 @@ impl BBox {
 
 impl fmt::Display for BBox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{},{},{},{}", self.west, self.south, self.east, self.north)
+        write!(
+            f,
+            "{},{},{},{}",
+            self.west, self.south, self.east, self.north
+        )
     }
 }
 
@@ -476,8 +480,14 @@ mod tests {
     #[test]
     fn test_bbox_parse_contains_and_expand() {
         let b: BBox = "6.5,46.4,6.8,46.7".parse().unwrap();
-        assert!(b.contains(LatLon { lat: 46.5, lon: 6.6 }));
-        assert!(!b.contains(LatLon { lat: 47.0, lon: 6.6 }));
+        assert!(b.contains(LatLon {
+            lat: 46.5,
+            lon: 6.6
+        }));
+        assert!(!b.contains(LatLon {
+            lat: 47.0,
+            lon: 6.6
+        }));
 
         let inner = BBox::new(6.55, 46.45, 6.75, 46.65).unwrap();
         assert!(b.contains_bbox(&inner));
@@ -493,8 +503,14 @@ mod tests {
         assert!("6.0,46.0,7.0".parse::<BBox>().is_err());
 
         let pts = [
-            LatLon { lat: 46.4, lon: 6.5 },
-            LatLon { lat: 46.7, lon: 6.8 },
+            LatLon {
+                lat: 46.4,
+                lon: 6.5,
+            },
+            LatLon {
+                lat: 46.7,
+                lon: 6.8,
+            },
         ];
         assert_eq!(BBox::from_points(&pts), Some(b));
         assert_eq!(BBox::from_points(&[]), None);

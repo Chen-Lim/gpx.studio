@@ -34,18 +34,58 @@ pub struct SelectorArgs {
 }
 
 /// Output destination arguments for mutating single-file GPX commands.
-///
-/// Note: `--output` is reserved as the global output-format flag (`auto|json|text`),
-/// so GPX file output uses `-o` / `--out` (alias `--output-file`) or `--in-place`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct OutputArgs {
     /// Output GPX file path, or `-` for stdout (default: stdout when omitted).
-    #[arg(short = 'o', long = "out", alias = "output-file", conflicts_with = "in_place")]
+    #[arg(
+        short = 'o',
+        long = "output",
+        alias = "out",
+        alias = "output-file",
+        conflicts_with = "in_place"
+    )]
     pub out: Option<String>,
 
     /// Overwrite the input GPX file in place (cannot be used with stdin `-`).
     #[arg(long, conflicts_with = "out")]
     pub in_place: bool,
+}
+
+/// Shared data-source mode arguments (`--mode`, `--offline`, `--online`, `--region`).
+#[derive(Debug, Clone, Default, Args)]
+pub struct DataModeArgs {
+    /// Data source mode: auto (local region if present, else online), offline, or online.
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = crate::types::DataMode::Auto,
+        conflicts_with_all = ["offline", "online"]
+    )]
+    pub mode: crate::types::DataMode,
+
+    /// Shorthand for `--mode offline` (never hits the network; exits 4 if local data is missing).
+    #[arg(long, conflicts_with = "online")]
+    pub offline: bool,
+
+    /// Shorthand for `--mode online` (bypass local regions; in-memory HTTPS only).
+    #[arg(long, conflicts_with = "offline")]
+    pub online: bool,
+
+    /// Preferred installed offline region name.
+    #[arg(long)]
+    pub region: Option<String>,
+}
+
+impl DataModeArgs {
+    pub fn resolve_mode(&self) -> crate::types::DataMode {
+        if self.offline {
+            crate::types::DataMode::Offline
+        } else if self.online {
+            crate::types::DataMode::Online
+        } else {
+            self.mode
+        }
+    }
 }
 
 /// Resolved output target for a GPX write.
@@ -129,8 +169,9 @@ pub fn read_input_bytes(input: &str) -> CliResult<(Vec<u8>, String)> {
         Ok((buf, "stdin".to_owned()))
     } else {
         let path = Path::new(input);
-        let buf = fs::read(path)
-            .map_err(|e| CliError::FileError(format!("failed to read '{}': {e}", path.display())))?;
+        let buf = fs::read(path).map_err(|e| {
+            CliError::FileError(format!("failed to read '{}': {e}", path.display()))
+        })?;
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -373,9 +414,8 @@ pub fn bbox_from_engine_bounds(bounds: &LngLatBounds) -> Option<BBox> {
 
 /// Parses an RFC3339 timestamp string into milliseconds since the Unix epoch.
 pub fn parse_rfc3339_ms(raw: &str) -> CliResult<f64> {
-    let dt = DateTime::parse_from_rfc3339(raw).map_err(|e| {
-        CliError::InvalidInput(format!("invalid RFC3339 timestamp '{raw}': {e}"))
-    })?;
+    let dt = DateTime::parse_from_rfc3339(raw)
+        .map_err(|e| CliError::InvalidInput(format!("invalid RFC3339 timestamp '{raw}': {e}")))?;
     Ok(dt.timestamp_millis() as f64)
 }
 

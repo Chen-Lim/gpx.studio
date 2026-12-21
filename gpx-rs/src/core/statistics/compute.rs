@@ -133,8 +133,8 @@ impl Statistics {
                 self.local[end.flat].total_distance - self.local[start.flat].total_distance;
             let segment_ele = trkseg[end].ele - trkseg[start].ele;
             let segment_slope = slope(segment_ele, segment_dist);
-            for k in start.flat..(end.flat + last as usize) {
-                self.local[k].slope_segment = SlopeSegment {
+            for item in &mut self.local[start.flat..(end.flat + last as usize)] {
+                item.slope_segment = SlopeSegment {
                     slope: segment_slope,
                     distance: segment_dist,
                 };

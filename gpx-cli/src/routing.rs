@@ -31,7 +31,7 @@ const COORD_EPS_DEG: f64 = 1e-7;
 const BROUTER_COORD_MATCH_DEG: f64 = 1e-5;
 
 /// Parameters for a point-to-point or multi-waypoint routing request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RouteRequest {
     pub waypoints: Vec<LatLon>,
     pub profile: RoutingProfile,
@@ -39,19 +39,6 @@ pub struct RouteRequest {
     pub allow_private: bool,
     pub region: Option<String>,
     pub no_routing: bool,
-}
-
-impl Default for RouteRequest {
-    fn default() -> Self {
-        Self {
-            waypoints: Vec::new(),
-            profile: RoutingProfile::default(),
-            mode: DataMode::default(),
-            allow_private: false,
-            region: None,
-            no_routing: false,
-        }
-    }
 }
 
 impl RouteRequest {
@@ -370,12 +357,7 @@ fn route_leg_astar(
         if state.node == goal_id {
             if state.g <= goal_dist + 1e-12 {
                 return Ok(reconstruct_leg(
-                    graph,
-                    start,
-                    end,
-                    &prev_node,
-                    &prev_edge,
-                    goal_pred,
+                    graph, start, end, &prev_node, &prev_edge, goal_pred,
                 ));
             }
             continue;
@@ -693,8 +675,8 @@ fn route_graphhopper(
         )));
     }
 
-    let json = parsed
-        .map_err(|e| CliError::Routing(format!("invalid GraphHopper JSON response: {e}")))?;
+    let json =
+        parsed.map_err(|e| CliError::Routing(format!("invalid GraphHopper JSON response: {e}")))?;
     parse_graphhopper_response(&json)
 }
 
@@ -1002,9 +984,9 @@ pub fn parse_brouter_response(geojson: &Value) -> CliResult<RoutedPath> {
         let lon_val = arr[0].as_f64().ok_or_else(|| {
             CliError::Routing(format!("invalid longitude at BRouter index {idx}"))
         })?;
-        let lat_val = arr[1].as_f64().ok_or_else(|| {
-            CliError::Routing(format!("invalid latitude at BRouter index {idx}"))
-        })?;
+        let lat_val = arr[1]
+            .as_f64()
+            .ok_or_else(|| CliError::Routing(format!("invalid latitude at BRouter index {idx}")))?;
         let ele_val = arr.get(2).and_then(Value::as_f64).unwrap_or(prev_ele);
         prev_ele = ele_val;
 
@@ -1059,7 +1041,11 @@ pub fn parse_brouter_response(geojson: &Value) -> CliResult<RoutedPath> {
                     (lng[i] - mlon).abs() <= BROUTER_COORD_MATCH_DEG
                         && (lat[i] - mlat).abs() <= BROUTER_COORD_MATCH_DEG
                 }) {
-                    let end = if is_last { (rel_match + 1).min(n) } else { rel_match };
+                    let end = if is_last {
+                        (rel_match + 1).min(n)
+                    } else {
+                        rel_match
+                    };
                     for i in cursor..end {
                         apply_attrs(
                             i,
@@ -1365,9 +1351,18 @@ mod tests {
     fn test_route_on_graph_multi_waypoint_and_attributes() {
         let g = synthetic_graph();
         let wps = vec![
-            LatLon { lat: 46.500, lon: 6.600 }, // node 0
-            LatLon { lat: 46.510, lon: 6.600 }, // node 2
-            LatLon { lat: 46.510, lon: 6.610 }, // node 3
+            LatLon {
+                lat: 46.500,
+                lon: 6.600,
+            }, // node 0
+            LatLon {
+                lat: 46.510,
+                lon: 6.600,
+            }, // node 2
+            LatLon {
+                lat: 46.510,
+                lon: 6.610,
+            }, // node 3
         ];
 
         // With allow_private = true, 0 -> 2 (e1: path/dirt/hiking/mtb=1) -> 3 (e3: track/gravel).
@@ -1388,14 +1383,25 @@ mod tests {
     fn test_route_on_graph_allow_private_filtering() {
         let g = synthetic_graph();
         let wps = vec![
-            LatLon { lat: 46.510, lon: 6.600 }, // node 2
-            LatLon { lat: 46.510, lon: 6.610 }, // node 3
+            LatLon {
+                lat: 46.510,
+                lon: 6.600,
+            }, // node 2
+            LatLon {
+                lat: 46.510,
+                lon: 6.610,
+            }, // node 3
         ];
 
         // With allow_private = false, cannot use e3 directly; must detour 2 -> 0 -> 1 -> 3.
         let public_path = route_on_graph(&g, &wps, RoutingProfile::Foot, false, 100.0).unwrap();
         assert_eq!(public_path.len(), 4);
-        assert!(!public_path.highway.iter().any(|h| h.as_deref() == Some("track")));
+        assert!(
+            !public_path
+                .highway
+                .iter()
+                .any(|h| h.as_deref() == Some("track"))
+        );
 
         // With allow_private = true, uses direct private edge e3 (2 -> 3).
         let private_path = route_on_graph(&g, &wps, RoutingProfile::Foot, true, 100.0).unwrap();
@@ -1407,21 +1413,33 @@ mod tests {
     fn test_route_on_graph_profile_filtering() {
         let g = synthetic_graph();
         let wps_to_footway = vec![
-            LatLon { lat: 46.500, lon: 6.600 }, // node 0
-            LatLon { lat: 46.520, lon: 6.610 }, // node 4 (only reachable via FOOT-only e4)
+            LatLon {
+                lat: 46.500,
+                lon: 6.600,
+            }, // node 0
+            LatLon {
+                lat: 46.520,
+                lon: 6.610,
+            }, // node 4 (only reachable via FOOT-only e4)
         ];
 
         // Foot succeeds.
         assert!(route_on_graph(&g, &wps_to_footway, RoutingProfile::Foot, false, 100.0).is_ok());
         // Bike cannot snap to node 4 because e4 is FOOT-only.
-        let err = route_on_graph(&g, &wps_to_footway, RoutingProfile::Bike, false, 100.0)
-            .unwrap_err();
+        let err =
+            route_on_graph(&g, &wps_to_footway, RoutingProfile::Bike, false, 100.0).unwrap_err();
         assert_eq!(err.code(), "routing_error");
 
         // Motorcycle from 0 to 3 must use e0 + e2 (residential + primary), never e1 (path) or e3 (track).
         let wps_moto = vec![
-            LatLon { lat: 46.500, lon: 6.600 }, // node 0
-            LatLon { lat: 46.510, lon: 6.610 }, // node 3
+            LatLon {
+                lat: 46.500,
+                lon: 6.600,
+            }, // node 0
+            LatLon {
+                lat: 46.510,
+                lon: 6.610,
+            }, // node 3
         ];
         let moto_path =
             route_on_graph(&g, &wps_moto, RoutingProfile::Motorcycle, true, 100.0).unwrap();
@@ -1435,8 +1453,14 @@ mod tests {
         let g = synthetic_graph();
         // Snap mid-way along e0 (46.500, 6.605) and mid-way along e2 (46.505, 6.610).
         let wps = vec![
-            LatLon { lat: 46.5001, lon: 6.6050 },
-            LatLon { lat: 46.5050, lon: 6.6101 },
+            LatLon {
+                lat: 46.5001,
+                lon: 6.6050,
+            },
+            LatLon {
+                lat: 46.5050,
+                lon: 6.6101,
+            },
         ];
 
         let path = route_on_graph(&g, &wps, RoutingProfile::Bike, false, 200.0).unwrap();
@@ -1451,8 +1475,14 @@ mod tests {
 
         // Same-edge mid-edge snap: two points on e0.
         let same_edge_wps = vec![
-            LatLon { lat: 46.5001, lon: 6.6020 },
-            LatLon { lat: 46.5001, lon: 6.6080 },
+            LatLon {
+                lat: 46.5001,
+                lon: 6.6020,
+            },
+            LatLon {
+                lat: 46.5001,
+                lon: 6.6080,
+            },
         ];
         let direct =
             route_on_graph(&g, &same_edge_wps, RoutingProfile::Bike, false, 200.0).unwrap();
@@ -1465,8 +1495,14 @@ mod tests {
     fn test_route_on_graph_disconnected_error() {
         let g = synthetic_graph();
         let wps = vec![
-            LatLon { lat: 46.500, lon: 6.600 }, // main component
-            LatLon { lat: 46.530, lon: 6.630 }, // disconnected island
+            LatLon {
+                lat: 46.500,
+                lon: 6.600,
+            }, // main component
+            LatLon {
+                lat: 46.530,
+                lon: 6.630,
+            }, // disconnected island
         ];
         let err = route_on_graph(&g, &wps, RoutingProfile::Foot, true, 100.0).unwrap_err();
         assert_eq!(err.code(), "routing_error");
@@ -1528,10 +1564,7 @@ mod tests {
         );
 
         // surface ignores "other" and "missing".
-        assert_eq!(
-            path.surface,
-            vec![Some("asphalt".into()), None, None, None]
-        );
+        assert_eq!(path.surface, vec![Some("asphalt".into()), None, None, None]);
 
         // hike_rating -> sac_scale ("2" -> "mountain_hiking", "6" -> "difficult_alpine_hiking").
         assert_eq!(
@@ -1581,8 +1614,14 @@ mod tests {
     #[test]
     fn test_build_graphhopper_request_body_private_rules() {
         let wps = vec![
-            LatLon { lat: 46.5, lon: 6.6 },
-            LatLon { lat: 46.6, lon: 6.7 },
+            LatLon {
+                lat: 46.5,
+                lon: 6.6,
+            },
+            LatLon {
+                lat: 46.6,
+                lon: 6.7,
+            },
         ];
 
         let bike_pub =
@@ -1607,8 +1646,7 @@ mod tests {
             "road_access == PRIVATE"
         );
 
-        let allow_priv =
-            build_graphhopper_request_body(&wps, RoutingProfile::Bike, true).unwrap();
+        let allow_priv = build_graphhopper_request_body(&wps, RoutingProfile::Bike, true).unwrap();
         assert_eq!(allow_priv["custom_model"], json!({}));
     }
 
@@ -1677,8 +1715,14 @@ mod tests {
 
     #[test]
     fn test_interpolate_straight_line_and_dem() {
-        let a = LatLon { lat: 46.5000, lon: 6.6000 };
-        let b = LatLon { lat: 46.5020, lon: 6.6000 }; // ~222 m north
+        let a = LatLon {
+            lat: 46.5000,
+            lon: 6.6000,
+        };
+        let b = LatLon {
+            lat: 46.5020,
+            lon: 6.6000,
+        }; // ~222 m north
         let path = interpolate_straight_line(&[a, b], 50.0);
 
         // ~222 m / 50 m -> ceil = 5 steps -> 6 points including final endpoint.
@@ -1692,8 +1736,14 @@ mod tests {
         // Every consecutive segment should be <= 50 m.
         for i in 0..(path.len() - 1) {
             let d = haversine_meters(
-                LatLon { lat: path.lat[i], lon: path.lng[i] },
-                LatLon { lat: path.lat[i + 1], lon: path.lng[i + 1] },
+                LatLon {
+                    lat: path.lat[i],
+                    lon: path.lng[i],
+                },
+                LatLon {
+                    lat: path.lat[i + 1],
+                    lon: path.lng[i + 1],
+                },
             );
             assert!(d <= 50.01, "segment {i} distance {d} exceeded 50m");
         }
@@ -1713,12 +1763,20 @@ mod tests {
     #[test]
     fn test_compute_route_offline_region_and_missing_error() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = Config::default();
-        cfg.data_dir = dir.path().to_path_buf();
+        let cfg = Config {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        };
 
         let wps = vec![
-            LatLon { lat: 46.500, lon: 6.600 },
-            LatLon { lat: 46.510, lon: 6.610 },
+            LatLon {
+                lat: 46.500,
+                lon: 6.600,
+            },
+            LatLon {
+                lat: 46.510,
+                lon: 6.610,
+            },
         ];
 
         // 1. No region installed -> OfflineDataMissing.
@@ -1788,8 +1846,14 @@ mod tests {
     #[test]
     fn test_build_brouter_url_formatting() {
         let wps = vec![
-            LatLon { lat: 46.5197, lon: 6.6323 },
-            LatLon { lat: 46.5250, lon: 6.6400 },
+            LatLon {
+                lat: 46.5197,
+                lon: 6.6323,
+            },
+            LatLon {
+                lat: 46.5250,
+                lon: 6.6400,
+            },
         ];
         let water_url =
             build_brouter_url("https://brouter.de/brouter", &wps, RoutingProfile::Water).unwrap();
@@ -1808,8 +1872,16 @@ mod tests {
         let bbox = BBox::new(6.59, 46.49, 6.62, 46.52).unwrap();
         let mut g = RoadGraph::new(bbox);
         let hw = g.intern_string("residential");
-        g.nodes.push(RoadNode { id: 1, lat: 46.500, lon: 6.600 });
-        g.nodes.push(RoadNode { id: 2, lat: 46.500, lon: 6.610 });
+        g.nodes.push(RoadNode {
+            id: 1,
+            lat: 46.500,
+            lon: 6.600,
+        });
+        g.nodes.push(RoadNode {
+            id: 2,
+            lat: 46.500,
+            lon: 6.610,
+        });
         let len = haversine_meters(g.nodes[0].lat_lon(), g.nodes[1].lat_lon()) as f32;
         g.edges.push(RoadEdge {
             from: 0,
@@ -1827,8 +1899,14 @@ mod tests {
         let fwd = route_on_graph(
             &g,
             &[
-                LatLon { lat: 46.500, lon: 6.602 },
-                LatLon { lat: 46.500, lon: 6.608 },
+                LatLon {
+                    lat: 46.500,
+                    lon: 6.602,
+                },
+                LatLon {
+                    lat: 46.500,
+                    lon: 6.608,
+                },
             ],
             RoutingProfile::Bike,
             false,
@@ -1840,8 +1918,14 @@ mod tests {
         let bwd = route_on_graph(
             &g,
             &[
-                LatLon { lat: 46.500, lon: 6.608 },
-                LatLon { lat: 46.500, lon: 6.602 },
+                LatLon {
+                    lat: 46.500,
+                    lon: 6.608,
+                },
+                LatLon {
+                    lat: 46.500,
+                    lon: 6.602,
+                },
             ],
             RoutingProfile::Bike,
             false,

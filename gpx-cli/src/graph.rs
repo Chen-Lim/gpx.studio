@@ -198,10 +198,7 @@ impl RoadGraph {
             ))
         })?;
         let graph: RoadGraph = postcard::from_bytes(&bytes).map_err(|e| {
-            CliError::FileError(format!(
-                "corrupt road graph '{}': {e}",
-                path.display()
-            ))
+            CliError::FileError(format!("corrupt road graph '{}': {e}", path.display()))
         })?;
         if graph.version != ROAD_GRAPH_VERSION {
             return Err(CliError::FileError(format!(
@@ -289,7 +286,12 @@ impl RoadGraph {
     }
 
     /// Checks whether `edge` is legally/physically traversable for `profile`.
-    pub fn edge_allows(&self, edge: &RoadEdge, profile: RoutingProfile, allow_private: bool) -> bool {
+    pub fn edge_allows(
+        &self,
+        edge: &RoadEdge,
+        profile: RoutingProfile,
+        allow_private: bool,
+    ) -> bool {
         if !allow_private && (edge.access_flags & access::PRIVATE) != 0 {
             return false;
         }
@@ -331,7 +333,9 @@ impl RoadGraph {
             RoutingProfile::Bike => {
                 let hw = match highway {
                     "cycleway" | "living_street" => 0.85,
-                    "residential" | "unclassified" | "service" | "tertiary" | "tertiary_link" => 1.0,
+                    "residential" | "unclassified" | "service" | "tertiary" | "tertiary_link" => {
+                        1.0
+                    }
                     "secondary" | "secondary_link" => 1.25,
                     "track" | "path" | "bridleway" => 1.2,
                     "primary" | "primary_link" => 1.8,
@@ -539,8 +543,14 @@ mod tests {
         assert!(!g.edge_allows(&g.edges[1], RoutingProfile::Foot, false));
         assert!(g.edge_allows(&g.edges[1], RoutingProfile::Foot, true));
         assert!(!g.edge_allows(&g.edges[1], RoutingProfile::Motorcycle, true));
-        assert!(g.edge_cost(&g.edges[0], RoutingProfile::Bike, false).is_some());
-        assert!(g.edge_cost(&g.edges[1], RoutingProfile::Foot, false).is_none());
+        assert!(
+            g.edge_cost(&g.edges[0], RoutingProfile::Bike, false)
+                .is_some()
+        );
+        assert!(
+            g.edge_cost(&g.edges[1], RoutingProfile::Foot, false)
+                .is_none()
+        );
     }
 
     #[test]
@@ -560,10 +570,7 @@ mod tests {
         assert!(hits[0].distance_m > 15.0 && hits[0].distance_m < 30.0);
 
         // Haversine sanity: 1 degree of latitude is ~111.195 km.
-        let d = haversine_meters(
-            LatLon { lat: 0.0, lon: 0.0 },
-            LatLon { lat: 1.0, lon: 0.0 },
-        );
+        let d = haversine_meters(LatLon { lat: 0.0, lon: 0.0 }, LatLon { lat: 1.0, lon: 0.0 });
         assert!((d - 111_195.0).abs() < 200.0);
     }
 }

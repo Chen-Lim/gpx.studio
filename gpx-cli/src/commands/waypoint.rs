@@ -142,22 +142,22 @@ pub struct WaypointListOutput {
 }
 
 /// Resolves a waypoint specifier (0-based integer index or hyphenated UUID) to its `Uuid`.
-pub fn resolve_waypoint_id(engine: &GpxEngine, file_id: Uuid, index_or_id: &str) -> CliResult<Uuid> {
+pub fn resolve_waypoint_id(
+    engine: &GpxEngine,
+    file_id: Uuid,
+    index_or_id: &str,
+) -> CliResult<Uuid> {
     let structure = engine
         .file_structure(&FileId(file_id))
         .ok_or_else(|| CliError::General("file not found in engine".to_owned()))?;
 
     if let Ok(idx) = index_or_id.parse::<usize>() {
-        return structure
-            .waypoints
-            .get(idx)
-            .map(|w| w.id.0)
-            .ok_or_else(|| {
-                CliError::InvalidInput(format!(
-                    "waypoint index {idx} out of range (file has {} waypoint(s))",
-                    structure.waypoints.len()
-                ))
-            });
+        return structure.waypoints.get(idx).map(|w| w.id.0).ok_or_else(|| {
+            CliError::InvalidInput(format!(
+                "waypoint index {idx} out of range (file has {} waypoint(s))",
+                structure.waypoints.len()
+            ))
+        });
     }
 
     if let Ok(uuid) = Uuid::parse_str(index_or_id) {
@@ -247,16 +247,8 @@ pub fn run_waypoint(args: WaypointArgs, output: OutputMode) -> CliResult<()> {
             let target = resolve_output_target(&input, &out)?;
             let (mut engine, file_id) = load_single_file(&input)?;
             let (pts_before, wpt_before) = file_counts(&engine, file_id);
-            let outcome = gpx_cmd::new_waypoint(
-                &mut engine,
-                at.lon,
-                at.lat,
-                ele,
-                &name,
-                &desc,
-                &icon,
-                &link,
-            );
+            let outcome =
+                gpx_cmd::new_waypoint(&mut engine, at.lon, at.lat, ele, &name, &desc, &icon, &link);
             check_outcome(&outcome, "add waypoint")?;
             let (pts_after, wpt_after) = file_counts(&engine, file_id);
             let bytes_written = write_gpx_output(&engine, file_id, ExportOptions::ALL, &target)?;

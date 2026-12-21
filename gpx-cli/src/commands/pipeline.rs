@@ -13,13 +13,17 @@ use crate::commands::edit::{
     apply_clip, apply_convert, apply_crop, apply_loop_start, apply_metadata, apply_reverse,
     apply_round_trip, apply_simplify, apply_style, apply_time,
 };
+use crate::commands::elevation_cmd::apply_calibrate_elevation;
 use crate::commands::io::{
     GpxEngine, OutputTarget, SelectorArgs, apply_selector, check_outcome, file_counts,
     load_single_file, write_gpx_output,
 };
+use crate::commands::match_cmd::apply_match_on_engine;
 use crate::commands::waypoint::resolve_waypoint_id;
+use crate::config::Config;
+use crate::matching::MatchOptions;
 use crate::output::{OutputMode, print_result};
-use crate::types::{BBox, CliError, CliResult, LatLon};
+use crate::types::{BBox, CliError, CliResult, DataMode, GapStrategy, LatLon, RoutingProfile};
 
 #[derive(Debug, Args)]
 pub struct PipelineArgs {
@@ -32,7 +36,7 @@ pub struct PipelineArgs {
     pub input: Option<String>,
 
     /// Override the `output` GPX path declared in the pipeline spec (`-` for stdout).
-    #[arg(short = 'o', long = "out", alias = "output-file")]
+    #[arg(short = 'o', long = "output", alias = "out", alias = "output-file")]
     pub out: Option<String>,
 }
 
@@ -194,6 +198,35 @@ pub enum PipelineStep {
     },
     #[serde(alias = "waypoint-remove")]
     WaypointRemove { index: String },
+    #[serde(alias = "elevation", alias = "drape", alias = "calibrate-elevation")]
+    CalibrateElevation {
+        #[serde(default)]
+        mode: DataMode,
+        #[serde(default)]
+        region: Option<String>,
+        #[serde(flatten)]
+        selector: StepSelector,
+    },
+    Match {
+        #[serde(default)]
+        profile: RoutingProfile,
+        #[serde(default)]
+        mode: DataMode,
+        #[serde(default)]
+        region: Option<String>,
+        #[serde(default = "default_match_radius")]
+        radius: f64,
+        #[serde(default = "default_gps_accuracy")]
+        gps_accuracy: f64,
+        #[serde(default)]
+        gap_strategy: GapStrategy,
+        #[serde(default)]
+        allow_private: bool,
+        #[serde(default)]
+        calibrate_elevation: bool,
+        #[serde(flatten)]
+        selector: StepSelector,
+    },
     Export {
         #[serde(default = "default_true")]
         time: bool,
@@ -208,6 +241,14 @@ pub enum PipelineStep {
         #[serde(default = "default_true")]
         osm: bool,
     },
+}
+
+fn default_match_radius() -> f64 {
+    50.0
+}
+
+fn default_gps_accuracy() -> f64 {
+    15.0
 }
 
 impl PipelineStep {
@@ -226,6 +267,8 @@ impl PipelineStep {
             PipelineStep::WaypointAdd { .. } => "waypoint_add",
             PipelineStep::WaypointMove { .. } => "waypoint_move",
             PipelineStep::WaypointRemove { .. } => "waypoint_remove",
+            PipelineStep::CalibrateElevation { .. } => "calibrate_elevation",
+            PipelineStep::Match { .. } => "match",
             PipelineStep::Export { .. } => "export",
         }
     }
@@ -257,6 +300,7 @@ pub fn execute_pipeline_steps(
     engine: &mut GpxEngine,
     file_id: Uuid,
     steps: &[PipelineStep],
+    config: &Config,
 ) -> CliResult<(ExportOptions, Vec<StepReport>)> {
     let mut export_options = ExportOptions::ALL;
     let mut reports = Vec::with_capacity(steps.len());
@@ -385,6 +429,44 @@ pub fn execute_pipeline_steps(
                 let outcome = gpx_cmd::delete_waypoint(engine, file_id, wpt_id);
                 check_outcome(&outcome, "pipeline waypoint_remove")?;
             }
+            PipelineStep::CalibrateElevation {
+                mode,
+                region,
+                selector,
+            } => {
+                apply_selector(engine, file_id, &selector.into())?;
+                apply_calibrate_elevation(engine, config, *mode, region.clone())?;
+            }
+            PipelineStep::Match {
+                profile,
+                mode,
+                region,
+                radius,
+                gps_accuracy,
+                gap_strategy,
+                allow_private,
+                calibrate_elevation,
+                selector,
+            } => {
+                let sel: SelectorArgs = selector.into();
+                let options = MatchOptions {
+                    profile: *profile,
+                    mode: *mode,
+                    gap_strategy: *gap_strategy,
+                    gps_accuracy_m: *gps_accuracy,
+                    search_radius_m: *radius,
+                    allow_private: *allow_private,
+                    region: region.clone(),
+                };
+                apply_match_on_engine(
+                    engine,
+                    file_id,
+                    &sel,
+                    config,
+                    &options,
+                    *calibrate_elevation,
+                )?;
+            }
             PipelineStep::Export {
                 time,
                 hr,
@@ -419,9 +501,9 @@ pub fn execute_pipeline_steps(
 fn read_spec_string(spec_path: &str) -> CliResult<String> {
     if spec_path == "-" {
         let mut s = String::new();
-        io::stdin()
-            .read_to_string(&mut s)
-            .map_err(|e| CliError::FileError(format!("failed to read pipeline spec from stdin: {e}")))?;
+        io::stdin().read_to_string(&mut s).map_err(|e| {
+            CliError::FileError(format!("failed to read pipeline spec from stdin: {e}"))
+        })?;
         Ok(s)
     } else {
         fs::read_to_string(spec_path).map_err(|e| {
@@ -430,7 +512,7 @@ fn read_spec_string(spec_path: &str) -> CliResult<String> {
     }
 }
 
-pub fn run_pipeline(args: PipelineArgs, output: OutputMode) -> CliResult<()> {
+pub fn run_pipeline(args: PipelineArgs, config: &Config, output: OutputMode) -> CliResult<()> {
     let raw = read_spec_string(&args.spec)?;
     let spec: PipelineSpec = serde_json::from_str(&raw)
         .map_err(|e| CliError::InvalidInput(format!("invalid pipeline JSON spec: {e}")))?;
@@ -444,7 +526,8 @@ pub fn run_pipeline(args: PipelineArgs, output: OutputMode) -> CliResult<()> {
 
     let (mut engine, file_id) = load_single_file(&input_path)?;
     let (pts_before, wpt_before) = file_counts(&engine, file_id);
-    let (export_options, reports) = execute_pipeline_steps(&mut engine, file_id, &spec.steps)?;
+    let (export_options, reports) =
+        execute_pipeline_steps(&mut engine, file_id, &spec.steps, config)?;
     let (pts_after, wpt_after) = file_counts(&engine, file_id);
     let bytes_written = write_gpx_output(&engine, file_id, export_options, &target)?;
 

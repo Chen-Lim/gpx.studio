@@ -5,9 +5,13 @@
 
 pub mod config_cmd;
 pub mod edit;
+pub mod elevation_cmd;
 pub mod inspect;
 pub mod io;
+pub mod match_cmd;
 pub mod pipeline;
+pub mod region_cmd;
+pub mod route_cmd;
 pub mod waypoint;
 
 use clap::Subcommand;
@@ -18,6 +22,18 @@ use crate::types::CliResult;
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Plan a point-to-point or multi-waypoint route (offline A* or online GraphHopper/BRouter).
+    Route(route_cmd::RouteArgs),
+
+    /// Snap a noisy GPS trace onto the road/trail network via HMM Viterbi map matching.
+    Match(match_cmd::MatchArgs),
+
+    /// Calibrate GPX elevations from DEM tiles or sample elevation at coordinates.
+    Elevation(elevation_cmd::ElevationArgs),
+
+    /// Download, import, update, inspect, verify, or remove named offline region packs.
+    Region(region_cmd::RegionArgs),
+
     /// Inspect GPX file structure, counts, bounding box, and exportable extensions.
     Info(inspect::InfoArgs),
 
@@ -80,6 +96,10 @@ pub enum Commands {
 
 pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult<()> {
     match cmd {
+        Commands::Route(args) => route_cmd::run_route(args, config, output),
+        Commands::Match(args) => match_cmd::run_match(args, config, output),
+        Commands::Elevation(args) => elevation_cmd::run_elevation(args, config, output),
+        Commands::Region(args) => region_cmd::run_region(args, config, output),
         Commands::Info(args) => inspect::run_info(args, output),
         Commands::Stats(args) => inspect::run_stats(args, output),
         Commands::Simplify(args) => edit::run_simplify(args, output),
@@ -98,7 +118,7 @@ pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult
         Commands::Style(args) => edit::run_style(args, output),
         Commands::Export(args) => edit::run_export(args, output),
         Commands::Config(args) => config_cmd::run_config(args, config, output),
-        Commands::Pipeline(args) => pipeline::run_pipeline(args, output),
+        Commands::Pipeline(args) => pipeline::run_pipeline(args, config, output),
     }
 }
 
@@ -107,8 +127,8 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use gpx_engine::api::queries;
     use gpx_engine::FileId;
+    use gpx_engine::api::queries;
 
     use super::*;
     use crate::commands::config_cmd::{build_config_paths, init_config_at};
@@ -554,7 +574,10 @@ mod tests {
         let l1 = list_waypoints(&e1, id1).unwrap();
         assert_eq!(l1.count, orig_list.count + 1);
         let added_idx = (l1.count - 1).to_string();
-        assert_eq!(l1.waypoints.last().unwrap().name.as_deref(), Some("Water Stop"));
+        assert_eq!(
+            l1.waypoints.last().unwrap().name.as_deref(),
+            Some("Water Stop")
+        );
 
         // Edit
         waypoint::run_waypoint(
@@ -579,7 +602,10 @@ mod tests {
         .unwrap();
         let (e2, id2) = load_single_file(&p2.display().to_string()).unwrap();
         let l2 = list_waypoints(&e2, id2).unwrap();
-        assert_eq!(l2.waypoints.last().unwrap().name.as_deref(), Some("Fresh Water"));
+        assert_eq!(
+            l2.waypoints.last().unwrap().name.as_deref(),
+            Some("Fresh Water")
+        );
         assert!((l2.waypoints.last().unwrap().ele - 475.0).abs() < 1e-6);
 
         // Move
@@ -735,7 +761,11 @@ mod tests {
                 { "op": "export", "hr": false, "time": true }
             ]
         });
-        fs::write(&spec_path, serde_json::to_string_pretty(&spec_json).unwrap()).unwrap();
+        fs::write(
+            &spec_path,
+            serde_json::to_string_pretty(&spec_json).unwrap(),
+        )
+        .unwrap();
 
         pipeline::run_pipeline(
             PipelineArgs {
@@ -743,6 +773,7 @@ mod tests {
                 input: None,
                 out: None,
             },
+            &Config::default(),
             OutputMode::Json,
         )
         .unwrap();
@@ -766,7 +797,8 @@ mod tests {
             ]
         }))
         .unwrap();
-        let (_, reports) = execute_pipeline_steps(&mut eng, eid, &raw_spec.steps).unwrap();
+        let (_, reports) =
+            execute_pipeline_steps(&mut eng, eid, &raw_spec.steps, &Config::default()).unwrap();
         assert_eq!(reports.len(), 2);
         assert_eq!(reports[0].points_after, 6);
         assert_eq!(reports[1].points_after, 11);
@@ -779,17 +811,17 @@ mod tests {
         #[derive(Debug, Parser)]
         struct TestCli {
             #[arg(long, global = true, value_enum, default_value_t = OutputMode::Auto)]
-            output: OutputMode,
-            #[arg(long, global = true, conflicts_with = "output")]
+            format: OutputMode,
+            #[arg(long, global = true, conflicts_with = "format")]
             json: bool,
             #[command(subcommand)]
             command: Commands,
         }
 
-        // Verifies no conflicting short/long flags across global --output and all 19 subcommands
+        // Verifies no conflicting short/long flags across global --format and all subcommands
         TestCli::command().debug_assert();
 
-        // Verify gpx.studio aliases `reduce` and `clean` + `-o` flag
+        // Verify gpx.studio aliases `reduce` and `clean` + `-o`/`--output` flag
         let parsed = TestCli::try_parse_from([
             "gpx-cli",
             "--json",
@@ -797,10 +829,11 @@ mod tests {
             "in.gpx",
             "--tolerance",
             "10",
-            "-o",
+            "--output",
             "out.gpx",
         ])
         .unwrap();
+        assert!(parsed.json);
         assert!(matches!(parsed.command, Commands::Simplify(_)));
 
         let parsed_clean = TestCli::try_parse_from([
@@ -815,5 +848,21 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(parsed_clean.command, Commands::Clip(_)));
+
+        let parsed_route = TestCli::try_parse_from([
+            "gpx-cli",
+            "route",
+            "--profile",
+            "foot",
+            "--via",
+            "46.5,6.6",
+            "--via",
+            "46.6,6.7",
+            "--calibrate-elevation",
+            "--output",
+            "hike.gpx",
+        ])
+        .unwrap();
+        assert!(matches!(parsed_route.command, Commands::Route(_)));
     }
 }
