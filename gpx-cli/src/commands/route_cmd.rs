@@ -14,7 +14,7 @@ use crate::commands::io::{
 use crate::config::Config;
 use crate::dem::{DemProvider, DualModeDemProvider};
 use crate::output::{OutputMode, print_result};
-use crate::routing::{RouteRequest, compute_route, route_straight_line};
+use crate::routing::{DEFAULT_SNAP_RADIUS_M, RouteRequest, compute_route, route_straight_line};
 use crate::types::{BBox, CliError, CliResult, LatLon, RoutingProfile};
 
 #[derive(Debug, Args)]
@@ -33,6 +33,10 @@ pub struct RouteArgs {
 
     #[command(flatten)]
     pub data: DataModeArgs,
+
+    /// Maximum candidate snapping radius in meters for offline road/rail graph routing.
+    #[arg(long, default_value_t = DEFAULT_SNAP_RADIUS_M)]
+    pub snap_radius: f64,
 
     /// Allow routing across OSM `access=private` ways.
     #[arg(long)]
@@ -114,6 +118,13 @@ pub struct RouteSummary {
 }
 
 pub fn run_route(args: RouteArgs, config: &Config, output: OutputMode) -> CliResult<()> {
+    if !args.snap_radius.is_finite() || args.snap_radius <= 0.0 {
+        return Err(CliError::InvalidInput(format!(
+            "--snap-radius must be a positive finite number of meters, got {}",
+            args.snap_radius
+        )));
+    }
+
     let mut waypoints = Vec::new();
     if let Some(ref path) = args.via_file {
         waypoints.extend(load_via_file(path)?);
@@ -154,6 +165,7 @@ pub fn run_route(args: RouteArgs, config: &Config, output: OutputMode) -> CliRes
             allow_private: args.allow_private,
             region: region.clone(),
             no_routing: false,
+            snap_radius_m: Some(args.snap_radius),
         };
         compute_route(config, &req)?
     };

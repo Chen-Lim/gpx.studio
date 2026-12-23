@@ -62,6 +62,9 @@ pub struct RouteRequest {
     pub allow_private: bool,
     pub region: Option<String>,
     pub no_routing: bool,
+    /// Optional maximum snapping radius (meters) for offline graph routing
+    /// (defaults to [`DEFAULT_SNAP_RADIUS_M`] when `None`).
+    pub snap_radius_m: Option<f64>,
 }
 
 impl RouteRequest {
@@ -97,6 +100,13 @@ pub fn compute_route(config: &Config, req: &RouteRequest) -> CliResult<RoutedPat
         ));
     }
 
+    let snap_radius_m = req.snap_radius_m.unwrap_or(DEFAULT_SNAP_RADIUS_M);
+    if !snap_radius_m.is_finite() || snap_radius_m <= 0.0 {
+        return Err(CliError::InvalidInput(format!(
+            "snap radius must be a positive finite number of meters, got {snap_radius_m}"
+        )));
+    }
+
     let waypoints_bbox = BBox::from_points(&req.waypoints)
         .ok_or_else(|| CliError::InvalidInput("waypoints list is empty".to_owned()))?;
 
@@ -117,7 +127,7 @@ pub fn compute_route(config: &Config, req: &RouteRequest) -> CliResult<RoutedPat
                     &req.waypoints,
                     req.profile,
                     req.allow_private,
-                    DEFAULT_SNAP_RADIUS_M,
+                    snap_radius_m,
                 )
             });
 
@@ -2340,6 +2350,7 @@ mod tests {
             allow_private: false,
             region: None,
             no_routing: false,
+            snap_radius_m: None,
         };
         let err = compute_route(&cfg, &req_missing).unwrap_err();
         assert_eq!(err.code(), "offline_data_missing");
@@ -2391,6 +2402,7 @@ mod tests {
             allow_private: false,
             region: Some("nonexistent".to_owned()),
             no_routing: true,
+            snap_radius_m: None,
         };
         let straight = compute_route(&cfg, &req_straight).unwrap();
         assert!(straight.len() > 2);
@@ -2900,6 +2912,7 @@ mod tests {
             allow_private: false,
             region: None,
             no_routing: false,
+            snap_radius_m: None,
         };
         let rescued = compute_route(&cfg_ok, &auto_req).unwrap();
         assert_eq!(rescued.len(), 3);
