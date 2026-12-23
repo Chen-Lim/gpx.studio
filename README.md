@@ -92,7 +92,7 @@ EOF
 
 | Command | Aliases | Description |
 | :--- | :--- | :--- |
-| `route` | | Plan point-to-point / multi-waypoint routes (`--profile`, `--via`, `--via-file`, `--no-routing`, `--back-to-start`, `--round-trip`, `--calibrate-elevation`) |
+| `route` | | Plan point-to-point / multi-waypoint routes (`--profile`, `--via`, `--via-file`, `--snap-radius`, `--no-routing`, `--back-to-start`, `--round-trip`, `--calibrate-elevation`) |
 | `match` | | HMM Viterbi map matching with sensor projection and optional DEM calibration |
 | `elevation calibrate` | `drape` | Drape DEM elevations onto a GPX file |
 | `elevation sample` | | Sample DEM elevation (meters) at one or more `--at lat,lon` points |

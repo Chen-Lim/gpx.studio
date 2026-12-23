@@ -645,3 +645,261 @@ fn test_e2e_core_tools_and_full_pipeline() {
     assert!(pipe_xml.contains("<name>Matched &amp; Calibrated</name>"));
     assert!(pipe_xml.contains("<highway>path</highway>"));
 }
+
+/// Issue #1 E2E: Multi-line railway hub Top-K snapping, `--snap-radius` tuning, and `--mode auto`
+/// offline-to-online API fallback.
+#[test]
+fn test_e2e_route_multi_line_hub_snap_radius_and_auto_fallback() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let region_dir = data_dir.join("regions").join("hk-rail-hub");
+    fs::create_dir_all(&region_dir).unwrap();
+
+    let bbox = BBox::new(114.10, 22.27, 114.22, 22.54).unwrap();
+    let mut graph = RoadGraph::new(bbox);
+    let hw_tram = graph.intern_string("tram");
+    let hw_rail = graph.intern_string("rail");
+
+    // Dense disconnected tramway segments ~6 m from Admiralty concourse (22.279347, 114.165694).
+    for i in 0..=20 {
+        graph.nodes.push(RoadNode {
+            id: (i + 1) as i64,
+            lat: 22.27930,
+            lon: 114.16500 + (i as f64) * 0.00006,
+        });
+        if i > 0 {
+            let u = (i - 1) as u32;
+            let v = i as u32;
+            let len_m = haversine_meters(
+                graph.nodes[u as usize].lat_lon(),
+                graph.nodes[v as usize].lat_lon(),
+            ) as f32;
+            graph.edges.push(RoadEdge {
+                from: u,
+                to: v,
+                length_m: len_m,
+                oneway: true,
+                highway: hw_tram,
+                surface: None,
+                sac_scale: None,
+                mtb_scale: None,
+                access_flags: access::RAIL,
+            });
+        }
+    }
+
+    // Parallel East Rail Line `oneway=yes` tracks (~360-396 m from Admiralty concourse),
+    // with the wrong-way Northbound track placed closer than the Southbound track.
+    let base_nb = graph.nodes.len() as u32;
+    for (k, &(lat, lon)) in [
+        (22.27625, 114.16388),
+        (22.27659, 114.16426),
+        (22.52820, 114.11349),
+    ]
+    .iter()
+    .enumerate()
+    {
+        graph.nodes.push(RoadNode {
+            id: (100 + k) as i64,
+            lat,
+            lon,
+        });
+    }
+    for k in 0..2u32 {
+        let u = base_nb + k;
+        let v = base_nb + k + 1;
+        let len_m = haversine_meters(
+            graph.nodes[u as usize].lat_lon(),
+            graph.nodes[v as usize].lat_lon(),
+        ) as f32;
+        graph.edges.push(RoadEdge {
+            from: u,
+            to: v,
+            length_m: len_m,
+            oneway: true,
+            highway: hw_rail,
+            surface: None,
+            sac_scale: None,
+            mtb_scale: None,
+            access_flags: access::RAIL,
+        });
+    }
+
+    let base_sb = graph.nodes.len() as u32;
+    for (k, &(lat, lon)) in [
+        (22.5281800, 114.1135146),
+        (22.2765500, 114.1642292),
+        (22.2762195, 114.1638568),
+    ]
+    .iter()
+    .enumerate()
+    {
+        graph.nodes.push(RoadNode {
+            id: (200 + k) as i64,
+            lat,
+            lon,
+        });
+    }
+    for k in 0..2u32 {
+        let u = base_sb + k;
+        let v = base_sb + k + 1;
+        let len_m = haversine_meters(
+            graph.nodes[u as usize].lat_lon(),
+            graph.nodes[v as usize].lat_lon(),
+        ) as f32;
+        graph.edges.push(RoadEdge {
+            from: u,
+            to: v,
+            length_m: len_m,
+            oneway: true,
+            highway: hw_rail,
+            surface: None,
+            sac_scale: None,
+            mtb_scale: None,
+            access_flags: access::RAIL,
+        });
+    }
+
+    let roads_path = region_dir.join("roads.bin");
+    graph.save_to_file(&roads_path).unwrap();
+    let manifest = RegionManifest {
+        name: "hk-rail-hub".to_owned(),
+        bbox,
+        has_dem: false,
+        has_graph: true,
+        dem_zoom: None,
+        created_at: "2026-12-22T00:00:00Z".to_owned(),
+        updated_at: None,
+        dem_tile_count: 0,
+        graph_nodes: graph.nodes.len(),
+        graph_edges: graph.edges.len(),
+        source: Some("synthetic".to_owned()),
+        size_bytes: fs::metadata(&roads_path).unwrap().len(),
+    };
+    fs::write(
+        region_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    // 1. Invalid `--snap-radius 0` exits with code 2 (`invalid_input`).
+    gpx_cli_cmd()
+        .args([
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--json",
+            "route",
+            "--profile",
+            "railway",
+            "--offline",
+            "--snap-radius",
+            "0",
+            "--via",
+            "22.52821,114.113485",
+            "--via",
+            "22.279347,114.165694",
+        ])
+        .assert()
+        .code(exit_code::INVALID_INPUT);
+
+    // 2. Tight `--snap-radius 100` in `--offline` mode only reaches tramway (~6 m) at Admiralty,
+    //    missing East Rail (~360 m) -> exits with code 6 (`routing_error`).
+    gpx_cli_cmd()
+        .args([
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--json",
+            "route",
+            "--profile",
+            "railway",
+            "--offline",
+            "--snap-radius",
+            "100",
+            "--via",
+            "22.52821,114.113485",
+            "--via",
+            "22.279347,114.165694",
+        ])
+        .assert()
+        .code(exit_code::ROUTING);
+
+    // 3. Default `--snap-radius` (500 m) in `--offline` mode resolves the connected southbound
+    //    East Rail Line track despite 20 closer tram edges and the closer northbound track.
+    let out_rail = dir.path().join("eal_sb.gpx");
+    let ok_out = gpx_cli_cmd()
+        .args([
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--json",
+            "route",
+            "--profile",
+            "railway",
+            "--offline",
+            "--via",
+            "22.52821,114.113485",
+            "--via",
+            "22.279347,114.165694",
+            "-o",
+            out_rail.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let ok_json: Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(ok_json["ok"], true);
+    assert_eq!(ok_json["data"]["profile"], "railway");
+    assert!(ok_json["data"]["total_distance_km"].as_f64().unwrap() > 25.0);
+
+    // 4. In `--mode auto`, when offline routing fails (under `--snap-radius 100`), `gpx-cli`
+    //    automatically falls back to the online BRouter API!
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[114.1135146,22.52818,12.0],[114.1638568,22.2762195,5.0]]}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let out_fallback = dir.path().join("eal_fallback.gpx");
+    let fb_out = gpx_cli_cmd()
+        .env("GPX_CLI_BROUTER_URL", format!("http://{addr}/brouter"))
+        .args([
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--json",
+            "route",
+            "--profile",
+            "railway",
+            "--mode",
+            "auto",
+            "--snap-radius",
+            "100",
+            "--via",
+            "22.52821,114.113485",
+            "--via",
+            "22.279347,114.165694",
+            "-o",
+            out_fallback.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let fb_json: Value = serde_json::from_slice(&fb_out).unwrap();
+    assert_eq!(fb_json["ok"], true);
+    assert_eq!(fb_json["data"]["point_count"], 2);
+}
