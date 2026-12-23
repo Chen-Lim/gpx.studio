@@ -2,7 +2,7 @@
 //! (exact parity with `gpx.studio`), and straight-line interpolation (`--no-routing`).
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,6 +20,29 @@ use crate::types::{
 
 /// Default maximum snapping radius (meters) when snapping waypoints to an offline `RoadGraph`.
 pub const DEFAULT_SNAP_RADIUS_M: f64 = 500.0;
+
+/// Maximum number of deduplicated candidate edges retained per waypoint for offline A* routing.
+pub const DEFAULT_SNAP_CANDIDATES: usize = 16;
+
+/// Minimum slots reserved per surviving weakly connected component during Top-K candidate selection,
+/// preventing dense nearby networks (e.g. tram/subway segments) from starving slightly farther lines.
+const PER_COMPONENT_RESERVED_CANDIDATES: usize = 2;
+
+/// Minimum separation (meters) required between two candidate projections on the same unbranched
+/// geometry corridor before keeping both (preserves large hairpin loops while collapsing dense
+/// OSM curvature segments).
+const CORRIDOR_DEDUP_RADIUS_M: f64 = 150.0;
+
+/// Weighted-meter penalty per meter of off-network snap distance, anchoring routes to the closest
+/// valid road/track while allowing fallback away from wrong-way `oneway=yes` or dead-end edges.
+const SNAP_PENALTY_WEIGHT: f64 = 4.0;
+
+/// Additional A* cost window (weighted meters) explored past the first settled candidate at
+/// intermediate `--via` waypoints so parallel mainline tracks next to dead-end sidings also settle.
+const INTERMEDIATE_CANDIDATE_WINDOW_M: f64 = 2_000.0;
+
+/// Maximum dead-end pruning retries across intermediate waypoints in multi-leg routes.
+const MAX_INTERMEDIATE_DEADEND_RETRIES: usize = 4;
 
 /// Default spacing (meters) for straight-line interpolation (`--no-routing`), matching `gpx.studio`.
 pub const DEFAULT_STRAIGHT_LINE_STEP_M: f64 = 50.0;
@@ -212,18 +235,247 @@ impl PartialOrd for AStarState {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum GoalPredecessor {
+enum MultiGoalPredecessor {
     None,
-    DirectSameEdge,
-    FromNode(u32),
+    DirectSameEdge { source_idx: usize },
+    FromNode { end_node: u32 },
 }
 
-/// Routes a sequence of waypoints on a local [`RoadGraph`] using A* shortest-path search.
+/// Disjoint-set (Union-Find) data structure with path compression and union by rank.
+struct UnionFind {
+    parent: Vec<u32>,
+    rank: Vec<u8>,
+}
+
+impl UnionFind {
+    fn new(size: usize) -> Self {
+        Self {
+            parent: (0..(size as u32)).collect(),
+            rank: vec![0; size],
+        }
+    }
+
+    #[inline]
+    fn find(&mut self, mut x: u32) -> u32 {
+        while self.parent[x as usize] != x {
+            let p = self.parent[x as usize];
+            self.parent[x as usize] = self.parent[p as usize];
+            x = p;
+        }
+        x
+    }
+
+    #[inline]
+    fn union(&mut self, a: u32, b: u32) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra == rb {
+            return;
+        }
+        let rank_a = self.rank[ra as usize];
+        let rank_b = self.rank[rb as usize];
+        if rank_a < rank_b {
+            self.parent[ra as usize] = rb;
+        } else if rank_a > rank_b {
+            self.parent[rb as usize] = ra;
+        } else {
+            self.parent[rb as usize] = ra;
+            self.rank[ra as usize] = rank_a.saturating_add(1);
+        }
+    }
+}
+
+/// Precomputed weakly connected components (over nodes) and unbranched direction-consistent
+/// geometry corridors (over edges) for a specific `(profile, allow_private)` subgraph.
+struct ProfileGraphTopology {
+    wcc: UnionFind,
+    corridor: UnionFind,
+}
+
+fn build_profile_topology(
+    graph: &RoadGraph,
+    profile: RoutingProfile,
+    allow_private: bool,
+) -> ProfileGraphTopology {
+    let n_nodes = graph.nodes.len();
+    let n_edges = graph.edges.len();
+    let mut wcc = UnionFind::new(n_nodes);
+    let mut corridor = UnionFind::new(n_edges);
+
+    let mut deg = vec![0u8; n_nodes];
+    let mut inc0 = vec![0u32; n_nodes];
+    let mut inc1 = vec![0u32; n_nodes];
+
+    let record_incident =
+        |node: u32, edge_idx: u32, deg: &mut [u8], inc0: &mut [u32], inc1: &mut [u32]| {
+            let i = node as usize;
+            match deg[i] {
+                0 => {
+                    inc0[i] = edge_idx;
+                    deg[i] = 1;
+                }
+                1 => {
+                    inc1[i] = edge_idx;
+                    deg[i] = 2;
+                }
+                _ => {
+                    deg[i] = 3;
+                }
+            }
+        };
+
+    for (idx, edge) in graph.edges.iter().enumerate() {
+        if !graph.edge_allows(edge, profile, allow_private) {
+            continue;
+        }
+        if (edge.from as usize) >= n_nodes || (edge.to as usize) >= n_nodes {
+            continue;
+        }
+        wcc.union(edge.from, edge.to);
+        let edge_idx = idx as u32;
+        if edge.from == edge.to {
+            deg[edge.from as usize] = 3;
+        } else {
+            record_incident(edge.from, edge_idx, &mut deg, &mut inc0, &mut inc1);
+            record_incident(edge.to, edge_idx, &mut deg, &mut inc0, &mut inc1);
+        }
+    }
+
+    for v in 0..n_nodes {
+        if deg[v] != 2 {
+            continue;
+        }
+        let e0_idx = inc0[v];
+        let e1_idx = inc1[v];
+        let e0 = &graph.edges[e0_idx as usize];
+        let e1 = &graph.edges[e1_idx as usize];
+        let v_u32 = v as u32;
+
+        // Exclude degenerate 2-edge parallel bubbles between the same pair of nodes.
+        if e0.other_node(v_u32) == e1.other_node(v_u32) {
+            continue;
+        }
+
+        let dir_consistent = (!e0.oneway && !e1.oneway)
+            || (e0.oneway
+                && e1.oneway
+                && ((e0.to == v_u32 && e1.from == v_u32) || (e1.to == v_u32 && e0.from == v_u32)));
+        if dir_consistent {
+            corridor.union(e0_idx, e1_idx);
+        }
+    }
+
+    ProfileGraphTopology { wcc, corridor }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TaggedCandidate {
+    proj: EdgeProjection,
+    comp: u32,
+    corridor: u32,
+    snapped_node: Option<u32>,
+}
+
+/// Selects up to `max_k` diverse candidate projections from `cands` (assumed pre-sorted by
+/// ascending `distance_m`), keeping only candidates in `common_comps`, collapsing redundant
+/// segments along the same unbranched corridor or exact node, and reserving initial slots per
+/// component so dense nearby lines cannot starve slightly farther lines.
+fn select_top_k_candidates(
+    cands: &[TaggedCandidate],
+    common_comps: &HashSet<u32>,
+    max_k: usize,
+) -> Vec<EdgeProjection> {
+    let mut deduped: Vec<TaggedCandidate> = Vec::new();
+    let mut seen_nodes: HashSet<u32> = HashSet::new();
+
+    for &cand in cands {
+        if !common_comps.contains(&cand.comp) {
+            continue;
+        }
+        if let Some(nid) = cand.snapped_node
+            && seen_nodes.contains(&nid)
+        {
+            continue;
+        }
+        let redundant_on_corridor = deduped.iter().any(|prev| {
+            prev.corridor == cand.corridor
+                && haversine_meters(prev.proj.projected, cand.proj.projected)
+                    < CORRIDOR_DEDUP_RADIUS_M
+        });
+        if redundant_on_corridor {
+            continue;
+        }
+        if let Some(nid) = cand.snapped_node {
+            seen_nodes.insert(nid);
+        }
+        deduped.push(cand);
+    }
+
+    if deduped.len() <= max_k {
+        return deduped.into_iter().map(|c| c.proj).collect();
+    }
+
+    let mut chosen_flags = vec![false; deduped.len()];
+    let mut selected: Vec<EdgeProjection> = Vec::with_capacity(max_k);
+    let mut per_comp_count: HashMap<u32, usize> = HashMap::new();
+
+    // Pass 1: reserve up to PER_COMPONENT_RESERVED_CANDIDATES per surviving component.
+    for (idx, cand) in deduped.iter().enumerate() {
+        if selected.len() >= max_k {
+            break;
+        }
+        let count = per_comp_count.entry(cand.comp).or_insert(0);
+        if *count < PER_COMPONENT_RESERVED_CANDIDATES {
+            *count += 1;
+            chosen_flags[idx] = true;
+            selected.push(cand.proj);
+        }
+    }
+
+    // Pass 2: fill remaining slots by ascending snap distance.
+    for (idx, cand) in deduped.iter().enumerate() {
+        if selected.len() >= max_k {
+            break;
+        }
+        if !chosen_flags[idx] {
+            selected.push(cand.proj);
+        }
+    }
+
+    selected.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m));
+    selected
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SourceSeed {
+    proj: EdgeProjection,
+    base_cost: f64,
+}
+
+#[derive(Debug, Clone)]
+struct SettledTarget {
+    source_idx: usize,
+    target_idx: usize,
+    total_cost: f64,
+    leg_path: RoutedPath,
+}
+
+#[derive(Debug, Clone)]
+struct FrontierState {
+    cand_idx: usize,
+    acc_cost: f64,
+    legs: Vec<RoutedPath>,
+}
+
+/// Routes a sequence of waypoints on a local [`RoadGraph`] using Top-K candidate snapping and
+/// multi-source / multi-target A* shortest-path search.
 ///
-/// Each waypoint is snapped to the nearest allowed edge within `max_snap_radius_m` meters
-/// (handling both exact node snaps and mid-edge projections). Returned elevations are initialized
-/// to `0.0` for subsequent DEM calibration, and OSM edge attributes (`surface`, `highway`,
-/// `sac_scale`, `mtb_scale`) are carried along every traversed segment.
+/// Each waypoint retains up to [`DEFAULT_SNAP_CANDIDATES`] allowed candidate edges within
+/// `max_snap_radius_m` meters (pre-filtered by shared weakly connected components and deduplicated
+/// across unbranched geometry corridors, handling multi-line hubs and parallel `oneway=yes` tracks).
+/// Returned elevations are initialized to `0.0` for subsequent DEM calibration, and OSM edge
+/// attributes (`surface`, `highway`, `sac_scale`, `mtb_scale`) are carried along every traversed
+/// segment.
 pub fn route_on_graph(
     graph: &RoadGraph,
     waypoints: &[LatLon],
@@ -242,123 +494,335 @@ pub fn route_on_graph(
 
     let rtree = graph.build_spatial_index();
     let adj = graph.build_adjacency();
+    let mut topo = build_profile_topology(graph, profile, allow_private);
 
-    let mut snaps: Vec<EdgeProjection> = Vec::with_capacity(waypoints.len());
+    let mut raw_per_wp: Vec<Vec<TaggedCandidate>> = Vec::with_capacity(waypoints.len());
     for (idx, &wp) in waypoints.iter().enumerate() {
         let candidates = graph.nearest_edges(&rtree, wp, max_snap_radius_m);
-        let best = candidates.into_iter().find(|proj| {
-            graph
-                .edges
-                .get(proj.edge_idx as usize)
-                .is_some_and(|e| graph.edge_allows(e, profile, allow_private))
-        });
-
-        match best {
-            Some(proj) => snaps.push(proj),
-            None => {
-                return Err(CliError::Routing(format!(
-                    "cannot snap waypoint {idx} ({}, {}) to any allowed road within {max_snap_radius_m:.0}m for profile '{}'",
-                    wp.lat,
-                    wp.lon,
-                    profile.as_str()
-                )));
+        let mut tagged: Vec<TaggedCandidate> = Vec::new();
+        for proj in candidates {
+            let Some(edge) = graph.edges.get(proj.edge_idx as usize) else {
+                continue;
+            };
+            if !graph.edge_allows(edge, profile, allow_private) {
+                continue;
             }
+            let comp = topo.wcc.find(edge.from);
+            let corridor = topo.corridor.find(proj.edge_idx);
+            let snapped_node = if proj.t <= 1e-9 {
+                Some(edge.from)
+            } else if proj.t >= 1.0 - 1e-9 {
+                Some(edge.to)
+            } else {
+                None
+            };
+            tagged.push(TaggedCandidate {
+                proj,
+                comp,
+                corridor,
+                snapped_node,
+            });
+        }
+
+        if tagged.is_empty() {
+            return Err(CliError::Routing(format!(
+                "cannot snap waypoint {idx} ({}, {}) to any allowed road within {max_snap_radius_m:.0}m for profile '{}'",
+                wp.lat,
+                wp.lon,
+                profile.as_str()
+            )));
+        }
+        raw_per_wp.push(tagged);
+    }
+
+    // Intersect weakly connected components across consecutive waypoints to prune disconnected
+    // lines (e.g. tramways or separate metro lines at multi-line hubs) before Top-K truncation.
+    let mut common_comps: HashSet<u32> = raw_per_wp[0].iter().map(|c| c.comp).collect();
+    for leg_idx in 0..(waypoints.len() - 1) {
+        let next_comps: HashSet<u32> = raw_per_wp[leg_idx + 1].iter().map(|c| c.comp).collect();
+        common_comps.retain(|c| next_comps.contains(c));
+        if common_comps.is_empty() {
+            return Err(CliError::Routing(format!(
+                "no route found between waypoint {leg_idx} and waypoint {} for profile '{}'",
+                leg_idx + 1,
+                profile.as_str()
+            )));
         }
     }
 
-    let mut result = RoutedPath::default();
+    let mut active_cands: Vec<Vec<EdgeProjection>> = raw_per_wp
+        .iter()
+        .map(|cands| select_top_k_candidates(cands, &common_comps, DEFAULT_SNAP_CANDIDATES))
+        .collect();
 
-    for leg_idx in 0..(snaps.len() - 1) {
-        let leg = route_leg_astar(
-            graph,
-            &adj,
-            snaps[leg_idx],
-            snaps[leg_idx + 1],
-            profile,
-            allow_private,
-            leg_idx,
-        )?;
-        append_leg(&mut result, &leg);
+    for _attempt in 0..=MAX_INTERMEDIATE_DEADEND_RETRIES {
+        let mut frontier: Vec<FrontierState> = active_cands[0]
+            .iter()
+            .enumerate()
+            .map(|(cand_idx, proj)| FrontierState {
+                cand_idx,
+                acc_cost: SNAP_PENALTY_WEIGHT * proj.distance_m,
+                legs: Vec::new(),
+            })
+            .collect();
+
+        let mut pruned_deadend = false;
+
+        for leg_idx in 0..(waypoints.len() - 1) {
+            let min_acc = frontier
+                .iter()
+                .map(|s| s.acc_cost)
+                .fold(f64::INFINITY, f64::min);
+            let sources: Vec<SourceSeed> = frontier
+                .iter()
+                .map(|s| SourceSeed {
+                    proj: active_cands[leg_idx][s.cand_idx],
+                    base_cost: (s.acc_cost - min_acc).max(0.0),
+                })
+                .collect();
+
+            let is_last_leg = leg_idx + 2 == waypoints.len();
+            let collect_window = if is_last_leg {
+                0.0
+            } else {
+                INTERMEDIATE_CANDIDATE_WINDOW_M
+            };
+
+            match route_leg_multi_astar(
+                graph,
+                &adj,
+                &sources,
+                &active_cands[leg_idx + 1],
+                profile,
+                allow_private,
+                collect_window,
+                leg_idx,
+            ) {
+                Ok(settled_list) => {
+                    let mut next_frontier = Vec::with_capacity(settled_list.len());
+                    for settled in settled_list {
+                        let mut legs = frontier[settled.source_idx].legs.clone();
+                        legs.push(settled.leg_path);
+                        next_frontier.push(FrontierState {
+                            cand_idx: settled.target_idx,
+                            acc_cost: min_acc + settled.total_cost,
+                            legs,
+                        });
+                    }
+                    frontier = next_frontier;
+                }
+                Err(err) => {
+                    // If an intermediate waypoint settled only onto dead-end sidings within the
+                    // cost window while other candidate tracks remain untried, prune the dead-end
+                    // candidates at `leg_idx` and retry.
+                    if leg_idx > 0 && frontier.len() < active_cands[leg_idx].len() {
+                        let dead_indices: HashSet<usize> =
+                            frontier.iter().map(|s| s.cand_idx).collect();
+                        active_cands[leg_idx] = active_cands[leg_idx]
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .filter_map(|(i, p)| (!dead_indices.contains(&i)).then_some(p))
+                            .collect();
+                        pruned_deadend = true;
+                        break;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        if !pruned_deadend {
+            let best = frontier
+                .into_iter()
+                .min_by(|a, b| a.acc_cost.total_cmp(&b.acc_cost))
+                .ok_or_else(|| {
+                    CliError::Routing(format!(
+                        "no route found between waypoint 0 and waypoint 1 for profile '{}'",
+                        profile.as_str()
+                    ))
+                })?;
+
+            let mut result = RoutedPath::default();
+            for leg in &best.legs {
+                append_leg(&mut result, leg);
+            }
+            return Ok(result);
+        }
     }
 
-    Ok(result)
+    Err(CliError::Routing(format!(
+        "no route found across waypoints for profile '{}'",
+        profile.as_str()
+    )))
 }
 
-/// Runs A* for a single leg between two edge projections.
-fn route_leg_astar(
+/// Runs a single multi-source / multi-target A* search for one leg between `sources` and `targets`.
+#[allow(clippy::too_many_arguments)]
+fn route_leg_multi_astar(
     graph: &RoadGraph,
     adj: &[Vec<u32>],
-    start: EdgeProjection,
-    end: EdgeProjection,
+    sources: &[SourceSeed],
+    targets: &[EdgeProjection],
     profile: RoutingProfile,
     allow_private: bool,
+    collect_window_m: f64,
     leg_idx: usize,
-) -> CliResult<RoutedPath> {
+) -> CliResult<Vec<SettledTarget>> {
+    if sources.is_empty() || targets.is_empty() {
+        return Err(CliError::Routing(format!(
+            "no route found between waypoint {leg_idx} and waypoint {} for profile '{}'",
+            leg_idx + 1,
+            profile.as_str()
+        )));
+    }
+
     let n_nodes = graph.nodes.len();
-    let goal_id = n_nodes as u32;
     let h_scale = min_cost_factor(profile);
+
+    let mut target_costs = Vec::with_capacity(targets.len());
+    let mut end_penalties = Vec::with_capacity(targets.len());
+    for tgt in targets {
+        let e_edge = &graph.edges[tgt.edge_idx as usize];
+        let cost = graph
+            .edge_cost(e_edge, profile, allow_private)
+            .ok_or_else(|| CliError::Routing("end edge is not allowed for profile".to_owned()))?;
+        target_costs.push(cost);
+        end_penalties.push(SNAP_PENALTY_WEIGHT * tgt.distance_m);
+    }
+
+    // Tight O(1) admissible and consistent bounding-ball heuristic centered on `targets[0]`.
+    let ball_center = targets[0].projected;
+    let ball_radius_m = targets[1..]
+        .iter()
+        .map(|t| haversine_meters(ball_center, t.projected))
+        .fold(0.0_f64, f64::max);
+    let min_end_penalty = end_penalties.iter().copied().fold(f64::INFINITY, f64::min);
+
     let heuristic = |node: u32| -> f64 {
-        haversine_meters(graph.nodes[node as usize].lat_lon(), end.projected) * h_scale
+        let d = (haversine_meters(graph.nodes[node as usize].lat_lon(), ball_center)
+            - ball_radius_m)
+            .max(0.0);
+        d * h_scale + min_end_penalty
     };
-
-    let s_edge = &graph.edges[start.edge_idx as usize];
-    let s_cost = graph
-        .edge_cost(s_edge, profile, allow_private)
-        .ok_or_else(|| CliError::Routing("start edge is not allowed for profile".to_owned()))?;
-
-    let e_edge = &graph.edges[end.edge_idx as usize];
-    let e_cost = graph
-        .edge_cost(e_edge, profile, allow_private)
-        .ok_or_else(|| CliError::Routing("end edge is not allowed for profile".to_owned()))?;
 
     let mut dist = vec![f64::INFINITY; n_nodes];
     let mut prev_node = vec![u32::MAX; n_nodes];
     let mut prev_edge = vec![u32::MAX; n_nodes];
-    let mut goal_dist = f64::INFINITY;
-    let mut goal_pred = GoalPredecessor::None;
+    let mut origin_source = vec![u32::MAX; n_nodes];
+
+    let mut goal_dist = vec![f64::INFINITY; targets.len()];
+    let mut goal_pred = vec![MultiGoalPredecessor::None; targets.len()];
+    let mut goal_settled = vec![false; targets.len()];
+
+    let mut has_target_entry = vec![false; n_nodes];
+    let mut target_entries: HashMap<u32, Vec<(usize, f64)>> = HashMap::new();
+    for (b, tgt) in targets.iter().enumerate() {
+        let e_edge = &graph.edges[tgt.edge_idx as usize];
+        let e_cost = target_costs[b];
+        let pen = end_penalties[b];
+
+        has_target_entry[e_edge.from as usize] = true;
+        target_entries
+            .entry(e_edge.from)
+            .or_default()
+            .push((b, tgt.t.max(0.0) * e_cost + pen));
+
+        if !e_edge.oneway || tgt.t >= 1.0 - 1e-9 {
+            has_target_entry[e_edge.to as usize] = true;
+            target_entries
+                .entry(e_edge.to)
+                .or_default()
+                .push((b, (1.0 - tgt.t).max(0.0) * e_cost + pen));
+        }
+    }
 
     let mut heap = BinaryHeap::new();
 
-    // Direct traversal on the same edge (if direction is permitted).
-    if start.edge_idx == end.edge_idx && (end.t >= start.t || !s_edge.oneway) {
-        let direct_cost = (end.t - start.t).abs() * s_cost;
-        goal_dist = direct_cost;
-        goal_pred = GoalPredecessor::DirectSameEdge;
-        heap.push(AStarState {
-            node: goal_id,
-            g: direct_cost,
-            f: direct_cost,
-        });
-    }
+    for (a, src) in sources.iter().enumerate() {
+        let s_edge = &graph.edges[src.proj.edge_idx as usize];
+        let Some(s_cost) = graph.edge_cost(s_edge, profile, allow_private) else {
+            continue;
+        };
 
-    // Seed initial graph nodes reachable from `start` along `s_edge`.
-    let mut seed_node = |node: u32, cost: f64| {
-        let idx = node as usize;
-        if cost < dist[idx] {
-            dist[idx] = cost;
-            prev_node[idx] = u32::MAX;
-            prev_edge[idx] = start.edge_idx;
-            heap.push(AStarState {
-                node,
-                g: cost,
-                f: cost + heuristic(node),
-            });
+        // Direct traversal when a source and target candidate lie on the same edge.
+        for (b, tgt) in targets.iter().enumerate() {
+            if src.proj.edge_idx == tgt.edge_idx && (tgt.t >= src.proj.t || !s_edge.oneway) {
+                let direct_cost =
+                    src.base_cost + (tgt.t - src.proj.t).abs() * s_cost + end_penalties[b];
+                if direct_cost < goal_dist[b] {
+                    goal_dist[b] = direct_cost;
+                    goal_pred[b] = MultiGoalPredecessor::DirectSameEdge { source_idx: a };
+                    heap.push(AStarState {
+                        node: (n_nodes + b) as u32,
+                        g: direct_cost,
+                        f: direct_cost,
+                    });
+                }
+            }
         }
-    };
 
-    // Always allowed to proceed forward to `s_edge.to`.
-    seed_node(s_edge.to, (1.0 - start.t).max(0.0) * s_cost);
-    // Allowed to proceed backward to `s_edge.from` if bidirectional, or if snapped exactly at `from`.
-    if !s_edge.oneway || start.t <= 1e-9 {
-        seed_node(s_edge.from, start.t.max(0.0) * s_cost);
+        let mut seed_node = |node: u32, partial_cost: f64| {
+            let cost = src.base_cost + partial_cost;
+            let idx = node as usize;
+            if cost < dist[idx] {
+                dist[idx] = cost;
+                prev_node[idx] = u32::MAX;
+                prev_edge[idx] = src.proj.edge_idx;
+                origin_source[idx] = a as u32;
+                heap.push(AStarState {
+                    node,
+                    g: cost,
+                    f: cost + heuristic(node),
+                });
+            }
+        };
+
+        // Always allowed to proceed forward to `s_edge.to`.
+        seed_node(s_edge.to, (1.0 - src.proj.t).max(0.0) * s_cost);
+        // Allowed to proceed backward to `s_edge.from` if bidirectional, or if snapped at `from`.
+        if !s_edge.oneway || src.proj.t <= 1e-9 {
+            seed_node(s_edge.from, src.proj.t.max(0.0) * s_cost);
+        }
     }
+
+    let mut settled: Vec<SettledTarget> = Vec::new();
+    let mut first_settled_cost: Option<f64> = None;
 
     while let Some(state) = heap.pop() {
-        if state.node == goal_id {
-            if state.g <= goal_dist + 1e-12 {
-                return Ok(reconstruct_leg(
-                    graph, start, end, &prev_node, &prev_edge, goal_pred,
-                ));
+        if let Some(best_g) = first_settled_cost
+            && state.f > best_g + collect_window_m + 1e-9
+        {
+            break;
+        }
+
+        if (state.node as usize) >= n_nodes {
+            let b = (state.node as usize) - n_nodes;
+            if goal_settled[b] || state.g > goal_dist[b] + 1e-12 {
+                continue;
+            }
+            goal_settled[b] = true;
+            if let Some((source_idx, leg_path)) = reconstruct_multi_leg(
+                graph,
+                sources,
+                targets[b],
+                &prev_node,
+                &prev_edge,
+                &origin_source,
+                goal_pred[b],
+            ) {
+                settled.push(SettledTarget {
+                    source_idx,
+                    target_idx: b,
+                    total_cost: state.g,
+                    leg_path,
+                });
+                if first_settled_cost.is_none() {
+                    first_settled_cost = Some(state.g);
+                }
+                if collect_window_m <= 0.0 || settled.len() == targets.len() {
+                    break;
+                }
             }
             continue;
         }
@@ -368,29 +832,24 @@ fn route_leg_astar(
             continue;
         }
 
-        // Check if `u` can directly enter the target edge to reach `end.projected`.
-        if u == e_edge.from {
-            let cand = state.g + end.t.max(0.0) * e_cost;
-            if cand < goal_dist {
-                goal_dist = cand;
-                goal_pred = GoalPredecessor::FromNode(u);
-                heap.push(AStarState {
-                    node: goal_id,
-                    g: cand,
-                    f: cand,
-                });
-            }
-        }
-        if u == e_edge.to && (!e_edge.oneway || end.t >= 1.0 - 1e-9) {
-            let cand = state.g + (1.0 - end.t).max(0.0) * e_cost;
-            if cand < goal_dist {
-                goal_dist = cand;
-                goal_pred = GoalPredecessor::FromNode(u);
-                heap.push(AStarState {
-                    node: goal_id,
-                    g: cand,
-                    f: cand,
-                });
+        // Check if `u` can enter one or more target candidate edges.
+        if has_target_entry[u as usize]
+            && let Some(entries) = target_entries.get(&u)
+        {
+            for &(b, extra_cost) in entries {
+                if goal_settled[b] {
+                    continue;
+                }
+                let cand = state.g + extra_cost;
+                if cand < goal_dist[b] {
+                    goal_dist[b] = cand;
+                    goal_pred[b] = MultiGoalPredecessor::FromNode { end_node: u };
+                    heap.push(AStarState {
+                        node: (n_nodes + b) as u32,
+                        g: cand,
+                        f: cand,
+                    });
+                }
             }
         }
 
@@ -406,6 +865,7 @@ fn route_leg_astar(
                 dist[v as usize] = next_g;
                 prev_node[v as usize] = u;
                 prev_edge[v as usize] = edge_idx;
+                origin_source[v as usize] = origin_source[u as usize];
                 heap.push(AStarState {
                     node: v,
                     g: next_g,
@@ -415,32 +875,41 @@ fn route_leg_astar(
         }
     }
 
-    Err(CliError::Routing(format!(
-        "no route found between waypoint {leg_idx} and waypoint {} for profile '{}'",
-        leg_idx + 1,
-        profile.as_str()
-    )))
+    if settled.is_empty() {
+        return Err(CliError::Routing(format!(
+            "no route found between waypoint {leg_idx} and waypoint {} for profile '{}'",
+            leg_idx + 1,
+            profile.as_str()
+        )));
+    }
+
+    settled.sort_by(|a, b| a.total_cost.total_cmp(&b.total_cost));
+    Ok(settled)
 }
 
-/// Reconstructs geometry and per-point OSM attributes for a completed A* leg.
-fn reconstruct_leg(
+/// Reconstructs geometry, winning source index, and per-point OSM attributes for a settled target.
+fn reconstruct_multi_leg(
     graph: &RoadGraph,
-    start: EdgeProjection,
+    sources: &[SourceSeed],
     end: EdgeProjection,
     prev_node: &[u32],
     prev_edge: &[u32],
-    goal_pred: GoalPredecessor,
-) -> RoutedPath {
+    origin_source: &[u32],
+    goal_pred: MultiGoalPredecessor,
+) -> Option<(usize, RoutedPath)> {
     // Build a list of directed segments: (from_pt, to_pt, edge_attrs).
     let mut segments: Vec<(LatLon, LatLon, OsmAttributes)> = Vec::new();
+    let winning_source_idx: usize;
 
     match goal_pred {
-        GoalPredecessor::None => return RoutedPath::default(),
-        GoalPredecessor::DirectSameEdge => {
+        MultiGoalPredecessor::None => return None,
+        MultiGoalPredecessor::DirectSameEdge { source_idx } => {
+            winning_source_idx = source_idx;
+            let start = sources[source_idx].proj;
             let attrs = graph.edge_attributes(&graph.edges[start.edge_idx as usize]);
             segments.push((start.projected, end.projected, attrs));
         }
-        GoalPredecessor::FromNode(end_node) => {
+        MultiGoalPredecessor::FromNode { end_node } => {
             // Backtrack nodes and edges from `end_node` back to the seeded entry node.
             let mut chain_nodes: Vec<u32> = Vec::new();
             let mut chain_edges: Vec<u32> = Vec::new();
@@ -456,8 +925,16 @@ fn reconstruct_leg(
             chain_nodes.reverse();
             chain_edges.reverse();
 
+            let root_node = chain_nodes[0];
+            let src_idx = *origin_source.get(root_node as usize)?;
+            if src_idx == u32::MAX {
+                return None;
+            }
+            winning_source_idx = src_idx as usize;
+            let start = sources.get(winning_source_idx)?.proj;
+
             // Partial start segment from `start.projected` to `chain_nodes[0]`.
-            let first_node_pt = graph.nodes[chain_nodes[0] as usize].lat_lon();
+            let first_node_pt = graph.nodes[root_node as usize].lat_lon();
             if !coords_close(start.projected, first_node_pt) {
                 let attrs = graph.edge_attributes(&graph.edges[start.edge_idx as usize]);
                 segments.push((start.projected, first_node_pt, attrs));
@@ -506,7 +983,7 @@ fn reconstruct_leg(
         }
     }
 
-    path
+    Some((winning_source_idx, path))
 }
 
 fn coords_close(a: LatLon, b: LatLon) -> bool {
@@ -1932,5 +2409,320 @@ mod tests {
             100.0,
         );
         assert!(bwd.is_err());
+    }
+
+    /// Regression test for Issue #1: dense multi-line railway hub (Admiralty Station) with 70+
+    /// closer disconnected tram/metro segments and parallel opposite-direction `oneway=yes` tracks.
+    #[test]
+    fn test_route_on_graph_multi_line_hub_and_oneway_east_rail_admiralty() {
+        let bbox = BBox::new(114.10, 22.27, 114.22, 22.54).unwrap();
+        let mut g = RoadGraph::new(bbox);
+
+        let push_node = |g: &mut RoadGraph, lat: f64, lon: f64| -> u32 {
+            let idx = g.nodes.len() as u32;
+            g.nodes.push(RoadNode {
+                id: (idx + 1) as i64,
+                lat,
+                lon,
+            });
+            idx
+        };
+        let add_rail_chain = |g: &mut RoadGraph, pts: &[(f64, f64)], oneway: bool, tag: &str| {
+            let hw = g.intern_string(tag);
+            let mut prev = None;
+            for &(lat, lon) in pts {
+                let cur = push_node(g, lat, lon);
+                if let Some(u) = prev {
+                    let len = haversine_meters(
+                        g.nodes[u as usize].lat_lon(),
+                        g.nodes[cur as usize].lat_lon(),
+                    ) as f32;
+                    g.edges.push(RoadEdge {
+                        from: u,
+                        to: cur,
+                        length_m: len,
+                        oneway,
+                        highway: hw,
+                        surface: None,
+                        sac_scale: None,
+                        mtb_scale: None,
+                        access_flags: access::RAIL,
+                    });
+                }
+                prev = Some(cur);
+            }
+        };
+
+        // 1. Disconnected dense lines right around Admiralty concourse (22.279347, 114.165694):
+        //    70+ short segments within 5-40 m (would starve any naive raw `.take(16)`).
+        let tram_pts: Vec<(f64, f64)> = (0..=25)
+            .map(|i| (22.27930, 114.16490 + (i as f64) * 0.00006))
+            .collect();
+        add_rail_chain(&mut g, &tram_pts, true, "tram");
+
+        let island_pts: Vec<(f64, f64)> = (0..=25)
+            .map(|i| (22.27940, 114.16490 + (i as f64) * 0.00006))
+            .collect();
+        add_rail_chain(&mut g, &island_pts, true, "island_line");
+
+        let sil_pts: Vec<(f64, f64)> = (0..=20)
+            .map(|i| (22.27910, 114.16500 + (i as f64) * 0.00007))
+            .collect();
+        add_rail_chain(&mut g, &sil_pts, true, "south_island_line");
+
+        // 2. East Rail Line parallel `oneway=yes` tracks between Lo Wu and Admiralty platforms.
+        //    Place the Northbound track slightly closer to both query points than the Southbound
+        //    track so single-edge snapping even on the right component would pick the wrong way.
+        let eal_southbound = [
+            (22.5281800, 114.1135146), // Lo Wu SB platform departure
+            (22.5010000, 114.1280000), // Fanling / Tai Po
+            (22.3820000, 114.1880000), // Sha Tin
+            (22.3030000, 114.1820000), // Hung Hom
+            (22.2810000, 114.1610000), // Cross-harbour approach (west of concourse)
+            (22.2765500, 114.1642292), // Admiralty EAL approach (~360 m from concourse)
+            (22.2762195, 114.1638568), // Admiralty EAL SB bumper (~396 m from concourse)
+        ];
+        add_rail_chain(&mut g, &eal_southbound, true, "east_rail_sb");
+
+        let eal_northbound = [
+            (22.2762500, 114.1638800), // Admiralty EAL NB departure (closer to concourse!)
+            (22.2765900, 114.1642600), // ~355 m from concourse (4 m closer than SB!)
+            (22.2810000, 114.1610500),
+            (22.3030000, 114.1820500),
+            (22.3820000, 114.1880500),
+            (22.5010000, 114.1280500),
+            (22.5282000, 114.1134900), // Lo Wu NB arrival bumper (closer to Lo Wu query!)
+        ];
+        add_rail_chain(&mut g, &eal_northbound, true, "east_rail_nb");
+
+        let lo_wu_approx = LatLon {
+            lat: 22.5282100,
+            lon: 114.1134850,
+        };
+        let admiralty_approx = LatLon {
+            lat: 22.2793470,
+            lon: 114.1656940,
+        };
+
+        // Southbound: Lo Wu -> Admiralty must select `east_rail_sb`.
+        let sb = route_on_graph(
+            &g,
+            &[lo_wu_approx, admiralty_approx],
+            RoutingProfile::Railway,
+            false,
+            500.0,
+        )
+        .unwrap();
+        assert!(sb.len() >= 6);
+        assert!(
+            sb.highway
+                .iter()
+                .all(|h| h.as_deref() == Some("east_rail_sb"))
+        );
+
+        // Northbound: Admiralty -> Lo Wu must select `east_rail_nb`.
+        let nb = route_on_graph(
+            &g,
+            &[admiralty_approx, lo_wu_approx],
+            RoutingProfile::Railway,
+            false,
+            500.0,
+        )
+        .unwrap();
+        assert!(nb.len() >= 6);
+        assert!(
+            nb.highway
+                .iter()
+                .all(|h| h.as_deref() == Some("east_rail_nb"))
+        );
+    }
+
+    #[test]
+    fn test_route_on_graph_intermediate_deadend_siding_avoidance_and_continuity() {
+        let bbox = BBox::new(114.10, 22.27, 114.22, 22.54).unwrap();
+        let mut g = RoadGraph::new(bbox);
+        let hw_main = g.intern_string("mainline");
+        let hw_siding = g.intern_string("deadend_siding");
+
+        // Nodes:
+        // 0 (start) -> 1 (switch before intermediate hub) -> 2 (mainline platform) -> 3 (end)
+        //                      \---> 4 (closer dead-end siding bumper at intermediate hub)
+        let pts = [
+            (22.4000, 114.1500), // 0: start
+            (22.3500, 114.1500), // 1: switch north of intermediate station
+            (22.3000, 114.1502), // 2: mainline platform (~20 m east of query)
+            (22.2750, 114.1502), // 3: destination
+            (22.3000, 114.1500), // 4: dead-end siding bumper (exact match to intermediate query!)
+        ];
+        for (i, &(lat, lon)) in pts.iter().enumerate() {
+            g.nodes.push(RoadNode {
+                id: (i + 1) as i64,
+                lat,
+                lon,
+            });
+        }
+        let mut add_edge = |u: u32, v: u32, hw: Option<u16>| {
+            let len = haversine_meters(g.nodes[u as usize].lat_lon(), g.nodes[v as usize].lat_lon())
+                as f32;
+            g.edges.push(RoadEdge {
+                from: u,
+                to: v,
+                length_m: len,
+                oneway: true,
+                highway: hw,
+                surface: None,
+                sac_scale: None,
+                mtb_scale: None,
+                access_flags: access::RAIL,
+            });
+        };
+        add_edge(0, 1, hw_main);
+        add_edge(1, 2, hw_main);
+        add_edge(2, 3, hw_main);
+        add_edge(1, 4, hw_siding); // dead-end at node 4!
+
+        let wps = [
+            LatLon {
+                lat: 22.4000,
+                lon: 114.1500,
+            },
+            // Intermediate waypoint sits right on top of the dead-end siding node 4 (0 m),
+            // whereas the through-running mainline at node 2 is ~20 m away.
+            LatLon {
+                lat: 22.3000,
+                lon: 114.1500,
+            },
+            LatLon {
+                lat: 22.2750,
+                lon: 114.1502,
+            },
+        ];
+
+        let path = route_on_graph(&g, &wps, RoutingProfile::Railway, false, 200.0).unwrap();
+        // Path: node 0 -> node 1 -> mid-edge projection on (1->2) -> node 2 -> node 3.
+        assert_eq!(path.len(), 5);
+        assert!(
+            path.highway
+                .iter()
+                .all(|h| h.as_deref() == Some("mainline"))
+        );
+        // Verify continuous geometry along mainline (never jumps onto dead-end node 4).
+        for i in 0..(path.len() - 1) {
+            let step_m = haversine_meters(
+                LatLon {
+                    lat: path.lat[i],
+                    lon: path.lng[i],
+                },
+                LatLon {
+                    lat: path.lat[i + 1],
+                    lon: path.lng[i + 1],
+                },
+            );
+            assert!(step_m < 6_000.0);
+        }
+        assert!(path.lng[2] > 114.15019);
+
+        // Also test dead-end pruning retry when the mainline detour before the intermediate
+        // waypoint exceeds `INTERMEDIATE_CANDIDATE_WINDOW_M` (2,000 m): insert a scenic detour
+        // node `5` so `0 -> 5 -> 2` is >3 km longer at `wp[1]` than `0 -> 1 -> 4` (dead-end).
+        g.nodes.push(RoadNode {
+            id: 6,
+            lat: 22.3500,
+            lon: 114.1800, // ~3.1 km east detour before reaching node 2
+        });
+        // Replace direct `1 -> 2` with `1 -> 5 -> 2`.
+        g.edges[1].to = 5;
+        g.edges[1].length_m = haversine_meters(g.nodes[1].lat_lon(), g.nodes[5].lat_lon()) as f32;
+        let len_5_2 = haversine_meters(g.nodes[5].lat_lon(), g.nodes[2].lat_lon()) as f32;
+        g.edges.push(RoadEdge {
+            from: 5,
+            to: 2,
+            length_m: len_5_2,
+            oneway: true,
+            highway: hw_main,
+            surface: None,
+            sac_scale: None,
+            mtb_scale: None,
+            access_flags: access::RAIL,
+        });
+
+        let retry_path = route_on_graph(&g, &wps, RoutingProfile::Railway, false, 200.0).unwrap();
+        assert!(retry_path.len() >= 5);
+        assert!(
+            retry_path
+                .highway
+                .iter()
+                .all(|h| h.as_deref() == Some("mainline"))
+        );
+    }
+
+    #[test]
+    fn test_route_on_graph_competing_common_components_prefers_closer_snap() {
+        let bbox = BBox::new(114.14, 22.27, 114.20, 22.30).unwrap();
+        let mut g = RoadGraph::new(bbox);
+        let hw_metro = g.intern_string("metro");
+        let hw_tram = g.intern_string("tram");
+
+        // Component 1 (metro): ~10 m from both waypoints.
+        g.nodes.push(RoadNode {
+            id: 1,
+            lat: 22.2801,
+            lon: 114.1580,
+        });
+        g.nodes.push(RoadNode {
+            id: 2,
+            lat: 22.2801,
+            lon: 114.1840,
+        });
+        let len_metro = haversine_meters(g.nodes[0].lat_lon(), g.nodes[1].lat_lon()) as f32;
+        g.edges.push(RoadEdge {
+            from: 0,
+            to: 1,
+            length_m: len_metro,
+            oneway: true,
+            highway: hw_metro,
+            surface: None,
+            sac_scale: None,
+            mtb_scale: None,
+            access_flags: access::RAIL,
+        });
+
+        // Component 2 (tram): ~220 m away from both waypoints (both connect start & end).
+        g.nodes.push(RoadNode {
+            id: 3,
+            lat: 22.2820,
+            lon: 114.1580,
+        });
+        g.nodes.push(RoadNode {
+            id: 4,
+            lat: 22.2820,
+            lon: 114.1840,
+        });
+        let len_tram = haversine_meters(g.nodes[2].lat_lon(), g.nodes[3].lat_lon()) as f32;
+        g.edges.push(RoadEdge {
+            from: 2,
+            to: 3,
+            length_m: len_tram,
+            oneway: true,
+            highway: hw_tram,
+            surface: None,
+            sac_scale: None,
+            mtb_scale: None,
+            access_flags: access::RAIL,
+        });
+
+        let wps = [
+            LatLon {
+                lat: 22.2800,
+                lon: 114.1580,
+            },
+            LatLon {
+                lat: 22.2800,
+                lon: 114.1840,
+            },
+        ];
+        let path = route_on_graph(&g, &wps, RoutingProfile::Railway, false, 500.0).unwrap();
+        assert_eq!(path.len(), 2);
+        assert_eq!(path.highway[0].as_deref(), Some("metro"));
     }
 }
