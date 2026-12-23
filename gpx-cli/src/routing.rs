@@ -78,11 +78,11 @@ impl RouteRequest {
 /// Computes a routed path between `req.waypoints` using the configured [`DataMode`].
 ///
 /// - When `req.no_routing` is `true`, performs straight-line interpolation (50 m step, elevation `0.0`).
-/// - In `Offline` or `Auto` mode, searches `config.regions_dir()` for a matching installed region
-///   (`req.region` if specified, otherwise any region with `has_graph == true` whose bounding box
-///   contains all waypoints) and runs local A* routing on `roads.bin`.
-/// - In `Online` mode (or `Auto` fallback when no offline region matches), queries GraphHopper or
-///   BRouter over HTTPS in memory without disk caching.
+/// - In `Offline` mode, requires a matching installed region (`req.region` if specified, otherwise
+///   the tightest region with `has_graph == true` covering all waypoints) and runs local A* routing.
+/// - In `Auto` mode, tries a matching local region first and automatically falls back to online
+///   GraphHopper / BRouter if no covering region is installed or if local routing fails.
+/// - In `Online` mode, queries GraphHopper or BRouter over HTTPS in memory without disk caching.
 pub fn compute_route(config: &Config, req: &RouteRequest) -> CliResult<RoutedPath> {
     if req.waypoints.len() < 2 {
         return Err(CliError::InvalidInput(
@@ -100,22 +100,41 @@ pub fn compute_route(config: &Config, req: &RouteRequest) -> CliResult<RoutedPat
     let waypoints_bbox = BBox::from_points(&req.waypoints)
         .ok_or_else(|| CliError::InvalidInput("waypoints list is empty".to_owned()))?;
 
+    let mut auto_offline_note: Option<(bool, String)> = None;
+
     if matches!(req.mode, DataMode::Offline | DataMode::Auto) {
-        let regions_dir = config.regions_dir();
-        if let Some(roads_path) =
-            find_offline_graph_path(&regions_dir, req.region.as_deref(), &waypoints_bbox)
-        {
-            let graph = RoadGraph::load_from_file(&roads_path)?;
-            return route_on_graph(
-                &graph,
-                &req.waypoints,
-                req.profile,
-                req.allow_private,
-                DEFAULT_SNAP_RADIUS_M,
-            );
+        if let Some(ref name) = req.region {
+            crate::region::validate_region_name(name)?;
         }
 
-        if req.mode == DataMode::Offline {
+        let regions_dir = config.regions_dir();
+        if let Some((region_name, roads_path)) =
+            find_offline_graph(&regions_dir, req.region.as_deref(), &waypoints_bbox)
+        {
+            let offline_res = RoadGraph::load_from_file(&roads_path).and_then(|graph| {
+                route_on_graph(
+                    &graph,
+                    &req.waypoints,
+                    req.profile,
+                    req.allow_private,
+                    DEFAULT_SNAP_RADIUS_M,
+                )
+            });
+
+            match offline_res {
+                Ok(path) => return Ok(path),
+                Err(err) if req.mode == DataMode::Offline => return Err(err),
+                Err(err) => {
+                    auto_offline_note = Some((
+                        true,
+                        format!(
+                            "offline routing in region '{region_name}' failed ({})",
+                            cli_error_detail(&err)
+                        ),
+                    ));
+                }
+            }
+        } else if req.mode == DataMode::Offline {
             let detail = match req.region.as_deref() {
                 Some(name) => format!(
                     "offline region '{name}' with road graph not found in '{}'",
@@ -127,18 +146,51 @@ pub fn compute_route(config: &Config, req: &RouteRequest) -> CliResult<RoutedPat
                 ),
             };
             return Err(CliError::OfflineDataMissing(detail));
+        } else {
+            let note = match req.region.as_deref() {
+                Some(name) => format!("preferred offline region '{name}' not found locally"),
+                None => format!("no local offline region covers bbox {waypoints_bbox}"),
+            };
+            auto_offline_note = Some((false, note));
         }
     }
 
-    route_online(config, &req.waypoints, req.profile, req.allow_private)
+    match route_online(config, &req.waypoints, req.profile, req.allow_private) {
+        Ok(path) => Ok(path),
+        Err(online_err) => {
+            if let Some((had_offline_attempt, offline_note)) = auto_offline_note {
+                let online_detail = cli_error_detail(&online_err);
+                let combined = format!("{offline_note}; online fallback failed ({online_detail})");
+                if had_offline_attempt || matches!(online_err, CliError::Routing(_)) {
+                    Err(CliError::Routing(combined))
+                } else {
+                    Err(CliError::Network(combined))
+                }
+            } else {
+                Err(online_err)
+            }
+        }
+    }
 }
 
-/// Locates an installed region's `roads.bin` under `regions_dir`.
-fn find_offline_graph_path(
+fn cli_error_detail(err: &CliError) -> &str {
+    match err {
+        CliError::General(s)
+        | CliError::InvalidInput(s)
+        | CliError::FileError(s)
+        | CliError::OfflineDataMissing(s)
+        | CliError::Network(s)
+        | CliError::Routing(s) => s.as_str(),
+        CliError::Io(_) => "I/O error",
+    }
+}
+
+/// Locates an installed region's `(region_name, roads.bin)` under `regions_dir`.
+fn find_offline_graph(
     regions_dir: &Path,
     region_name: Option<&str>,
     waypoints_bbox: &BBox,
-) -> Option<PathBuf> {
+) -> Option<(String, PathBuf)> {
     if let Some(name) = region_name {
         let dir = regions_dir.join(name);
         let manifest_path = dir.join("manifest.json");
@@ -148,7 +200,7 @@ fn find_offline_graph_path(
             && manifest.has_graph
             && roads_path.is_file()
         {
-            return Some(roads_path);
+            return Some((manifest.name, roads_path));
         }
         return None;
     }
@@ -180,7 +232,10 @@ fn find_offline_graph_path(
     }
 
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    candidates.into_iter().next().map(|(_, _, path)| path)
+    candidates
+        .into_iter()
+        .next()
+        .map(|(_, name, path)| (name, path))
 }
 
 // ---------------------------------------------------------------------------
@@ -1402,10 +1457,7 @@ fn route_brouter(
     if !status.is_success() {
         let trimmed = text.trim();
         if status.is_client_error() || !trimmed.is_empty() {
-            return Err(CliError::Routing(format!(
-                "BRouter routing error (HTTP {}): {trimmed}",
-                status.as_u16()
-            )));
+            return Err(map_brouter_error(status.as_u16(), trimmed));
         }
         return Err(CliError::Network(format!(
             "BRouter HTTP {}",
@@ -1416,6 +1468,30 @@ fn route_brouter(
     let json: Value = serde_json::from_str(&text)
         .map_err(|e| CliError::Routing(format!("invalid BRouter GeoJSON response: {e}")))?;
     parse_brouter_response(&json)
+}
+
+/// Maps BRouter error bodies (such as `thread-priority-watchdog` kills, unmapped coordinates,
+/// or disconnected target islands) into actionable [`CliError::Routing`] diagnostics.
+fn map_brouter_error(status: u16, msg: &str) -> CliError {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("thread-priority-watchdog")
+        || lower.contains("operation killed")
+        || lower.contains("timeout")
+    {
+        CliError::Routing(format!(
+            "BRouter server aborted calculation due to computation timeout (HTTP {status}: {msg}); install an offline region pack (`gpx-cli region fetch` or `gpx-cli region import`) to route locally"
+        ))
+    } else if lower.contains("position not mapped") || lower.contains("existing datafile") {
+        CliError::Routing(format!(
+            "waypoint could not be snapped to BRouter network (HTTP {status}: {msg})"
+        ))
+    } else if lower.contains("target island") || lower.contains("no track found") {
+        CliError::Routing(format!(
+            "no route connection found between waypoints by BRouter (HTTP {status}: {msg})"
+        ))
+    } else {
+        CliError::Routing(format!("BRouter routing error (HTTP {status}): {msg}"))
+    }
 }
 
 /// Parses a BRouter GeoJSON response into a [`RoutedPath`], including elevation and `messages`
@@ -2724,5 +2800,146 @@ mod tests {
         let path = route_on_graph(&g, &wps, RoutingProfile::Railway, false, 500.0).unwrap();
         assert_eq!(path.len(), 2);
         assert_eq!(path.highway[0].as_deref(), Some("metro"));
+    }
+
+    fn spawn_one_shot_http_server(status_line: &'static str, body: String) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/brouter")
+    }
+
+    #[test]
+    fn test_brouter_error_mapping_and_auto_mode_online_fallback() {
+        // 1. Direct unit checks on BRouter error diagnostic mapper.
+        let watchdog = map_brouter_error(400, "operation killed by thread-priority-watchdog");
+        assert_eq!(watchdog.code(), "routing_error");
+        assert!(watchdog.to_string().contains("computation timeout"));
+        assert!(watchdog.to_string().contains("gpx-cli region"));
+
+        let unmapped = map_brouter_error(400, "position not mapped in existing datafile");
+        assert!(unmapped.to_string().contains("could not be snapped"));
+
+        let island = map_brouter_error(400, "target island detected for section 0");
+        assert!(island.to_string().contains("no route connection"));
+
+        // 2. Auto mode: local region covers bbox, but offline routing fails (disconnected island),
+        //    so `compute_route` automatically falls back to the online API and succeeds!
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("regions").join("test-alps");
+        fs::create_dir_all(&region_dir).unwrap();
+        let g = synthetic_graph();
+        g.save_to_file(&region_dir.join("roads.bin")).unwrap();
+        let manifest = json!({
+            "name": "test-alps",
+            "bbox": g.bbox,
+            "has_dem": false,
+            "has_graph": true,
+            "dem_zoom": null,
+            "created_at": "2026-12-21T00:00:00Z"
+        });
+        fs::write(
+            region_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // Main component (46.500, 6.600) -> disconnected island (46.530, 6.630) fails offline.
+        let disconnected_wps = vec![
+            LatLon {
+                lat: 46.500,
+                lon: 6.600,
+            },
+            LatLon {
+                lat: 46.530,
+                lon: 6.630,
+            },
+        ];
+
+        let ok_brouter_body = json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [
+                        [6.600, 46.500, 400.0],
+                        [6.615, 46.515, 420.0],
+                        [6.630, 46.530, 450.0]
+                    ]
+                }
+            }]
+        })
+        .to_string();
+        let ok_url = spawn_one_shot_http_server("200 OK", ok_brouter_body);
+        let cfg_ok = Config {
+            data_dir: dir.path().to_path_buf(),
+            brouter_url: ok_url,
+            ..Default::default()
+        };
+
+        let auto_req = RouteRequest {
+            waypoints: disconnected_wps.clone(),
+            profile: RoutingProfile::Water,
+            mode: DataMode::Auto,
+            allow_private: false,
+            region: None,
+            no_routing: false,
+        };
+        let rescued = compute_route(&cfg_ok, &auto_req).unwrap();
+        assert_eq!(rescued.len(), 3);
+        assert_eq!(rescued.ele, vec![400.0, 420.0, 450.0]);
+
+        // 3. Auto mode: when BOTH local offline routing AND online fallback fail, combined
+        //    diagnostics mention both the local region failure and the online BRouter watchdog error.
+        let fail_url = spawn_one_shot_http_server(
+            "400 Bad Request",
+            "operation killed by thread-priority-watchdog".to_owned(),
+        );
+        let cfg_fail = Config {
+            data_dir: dir.path().to_path_buf(),
+            brouter_url: fail_url,
+            ..Default::default()
+        };
+        let both_err = compute_route(&cfg_fail, &auto_req).unwrap_err();
+        assert_eq!(both_err.code(), "routing_error");
+        let msg = both_err.to_string();
+        assert!(msg.contains("offline routing in region 'test-alps' failed"));
+        assert!(msg.contains("online fallback failed"));
+        assert!(msg.contains("computation timeout"));
+
+        // 4. Auto mode with no covering local region + online BRouter failure notes missing local region.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let fail_url_2 = spawn_one_shot_http_server(
+            "400 Bad Request",
+            "operation killed by thread-priority-watchdog".to_owned(),
+        );
+        let cfg_no_region = Config {
+            data_dir: empty_dir.path().to_path_buf(),
+            brouter_url: fail_url_2,
+            ..Default::default()
+        };
+        let no_region_err = compute_route(&cfg_no_region, &auto_req).unwrap_err();
+        assert_eq!(no_region_err.code(), "routing_error");
+        assert!(
+            no_region_err
+                .to_string()
+                .contains("no local offline region covers bbox")
+        );
     }
 }
