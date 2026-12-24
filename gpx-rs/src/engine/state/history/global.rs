@@ -50,8 +50,8 @@ impl GlobalHistory {
             return None;
         }
         Some(diff_between(
-            prev.map_or_default(|i| self.get(i)),
-            cur.map_or_default(|i| self.get(i)),
+            prev.and_then(|i| self.get(i)),
+            cur.and_then(|i| self.get(i)),
         ))
     }
 }
@@ -68,7 +68,7 @@ impl History for GlobalHistory {
     }
 
     fn current(&self) -> Option<&Files> {
-        self.index.map_or_default(|i| self.get(i))
+        self.index.and_then(|i| self.get(i))
     }
 
     /// Files are told apart by their identity, not their content.
@@ -76,7 +76,7 @@ impl History for GlobalHistory {
     where
         F: FnOnce(&mut Files) -> Result<(), CommandError>,
     {
-        let mut next = self.current().map_or_default(|c| c.clone());
+        let mut next = self.current().cloned().unwrap_or_default();
         f(&mut next)?;
         if self.is_current(&next) {
             return Ok(None);

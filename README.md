@@ -22,7 +22,7 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
 
 ## Build & Install
 
-Requires Rust 1.85+ (edition 2024).
+Requires Rust 1.88+ (edition 2024).
 
 ```bash
 # Build release binary
@@ -173,6 +173,10 @@ Generate a default config with `gpx-cli config init`. Supported environment over
 | `4` | Offline data missing (`--offline` with no covering region pack) |
 | `5` | Network / upstream API error |
 | `6` | Routing or map-matching failure |
+
+## Acknowledgements
+
+This repository is maintained as an independent project decoupled from upstream. Its [`gpx-engine`](gpx-rs/) core originates from [`gpxstudio/gpx.studio`](https://github.com/gpxstudio/gpx.studio) under the MIT License.
 
 ## License
 

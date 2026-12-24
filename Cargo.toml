@@ -3,6 +3,9 @@ members = ["gpx-rs", "gpx-cli"]
 default-members = ["gpx-rs", "gpx-cli"]
 resolver = "3"
 
+[workspace.package]
+rust-version = "1.88"
+
 # smaller binaries: no symbols, whole-program optimization,
 # still optimized for speed (the default `opt-level = 3`).
 [profile.release]

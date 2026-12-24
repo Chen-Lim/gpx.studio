@@ -46,7 +46,7 @@ pub struct Persister {
     order: Option<Vec<FileId>>,
     /// The head of the storage that all of this is the state of.
     head: Revision,
-    /// Set by `restore`, see [`Restored::read_only`].
+    /// Set by [`Persister::restore`] when the storage comes from a newer version.
     read_only: bool,
 }
 

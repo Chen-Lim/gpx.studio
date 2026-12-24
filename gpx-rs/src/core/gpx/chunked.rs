@@ -203,11 +203,13 @@ impl<C: Chunk> Chunked<C> {
     }
 
     pub fn next_index(&self, cur: Option<ChunkIndex>) -> Option<ChunkIndex> {
-        let mut next = cur.map_or_default(|idx| ChunkIndex {
-            chunk: idx.chunk,
-            pos: idx.pos + 1,
-            flat: idx.flat + 1,
-        });
+        let mut next = cur
+            .map(|idx| ChunkIndex {
+                chunk: idx.chunk,
+                pos: idx.pos + 1,
+                flat: idx.flat + 1,
+            })
+            .unwrap_or_default();
         loop {
             if next.chunk >= self.chunks.len() {
                 return None;

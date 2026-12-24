@@ -49,7 +49,7 @@ impl ExportOptions {
 
 impl File {
     /// The data that the trackpoints of the file have (and waypoints for the time), which the
-    /// options of [`write`] can leave out.
+    /// options of [`write()`] can leave out.
     pub fn exportable_data(&self) -> ExportOptions {
         let mut data = ExportOptions::NONE;
         for point in self.segments().flat_map(|seg| seg.iter()) {
@@ -70,7 +70,7 @@ impl File {
     }
 }
 
-/// The highest zoom level from which an anchor is shown that makes it a route point, see [`write`]:
+/// The highest zoom level from which an anchor is shown that makes it a route point, see [`write()`]:
 /// the anchors that only appear when zooming in further are details of the path.
 pub const ROUTE_POINT_MAX_ZOOM: u8 = 12;
 
