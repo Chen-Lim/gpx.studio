@@ -1,0 +1,306 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build, smoke-test, and package all 5 targets without creating a GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    name: Validate Version & Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate crate and tag versions
+        id: meta
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+
+          cargo_ver="$(python3 - <<'PY'
+          import pathlib, tomllib
+          pkg = tomllib.loads(pathlib.Path("gpx-cli/Cargo.toml").read_text(encoding="utf-8"))["package"]
+          ver = pkg["version"]
+          if isinstance(ver, dict) and ver.get("workspace"):
+              root = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+              ver = root["workspace"]["package"]["version"]
+          print(ver)
+          PY
+          )"
+
+          if [[ -z "${cargo_ver}" ]]; then
+            echo "::error::Failed to read package version from gpx-cli/Cargo.toml"
+            exit 1
+          fi
+
+          if [[ "${REF}" == refs/tags/v* ]]; then
+            tag="${REF_NAME}"
+            version="${tag#v}"
+
+            if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Tag '${tag}' is not a valid SemVer tag (expected vX.Y.Z or vX.Y.Z-prerelease)"
+              exit 1
+            fi
+
+            base_no_build="${version%%+*}"
+            base_ver="${base_no_build%%-*}"
+            cargo_base="${cargo_ver%%+*}"
+            cargo_base="${cargo_base%%-*}"
+
+            if [[ "${version}" != "${cargo_ver}" && "${base_ver}" != "${cargo_ver}" && "${base_ver}" != "${cargo_base}" ]]; then
+              echo "::error::Tag '${tag}' (base '${base_ver}') does not match gpx-cli/Cargo.toml version '${cargo_ver}'"
+              exit 1
+            fi
+
+            is_tag="true"
+            if [[ "${base_no_build}" == *-* ]]; then
+              prerelease="true"
+            else
+              prerelease="false"
+            fi
+          else
+            is_tag="false"
+            version="${cargo_ver}-dryrun.${RUN_NUMBER}"
+            tag="v${version}"
+            prerelease="true"
+          fi
+
+          {
+            echo "is_tag=${is_tag}"
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Resolved release metadata: is_tag=${is_tag}, tag=${tag}, version=${version}, prerelease=${prerelease} (Cargo.toml=${cargo_ver})"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+            bin_name: gpx-cli
+            can_smoke: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            bin_name: gpx-cli
+            can_smoke: true
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            bin_name: gpx-cli
+            can_smoke: false
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            bin_name: gpx-cli
+            can_smoke: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            bin_name: gpx-cli.exe
+            can_smoke: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl-tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked -p gpx-cli --target ${{ matrix.target }}
+
+      - name: Smoke-test compiled binary
+        if: matrix.can_smoke
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          BIN="target/${TARGET}/release/${BIN_NAME}"
+          "${BIN}" --version
+          INFO_OUT="$("${BIN}" --json info gpx-rs/data/simple.gpx)"
+          echo "${INFO_OUT}"
+          if ! printf '%s\n' "${INFO_OUT}" | grep -Eq '"ok":[[:space:]]*true'; then
+            echo "::error::Smoke test failed: expected '\"ok\": true' in gpx-cli --json info output"
+            exit 1
+          fi
+
+      - name: Package archive and SHA-256 checksum
+        id: package
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="gpx-cli-${TAG}-${TARGET}.${ARCHIVE_EXT}"
+          rm -rf stage dist
+          mkdir -p stage dist
+
+          cp "target/${TARGET}/release/${BIN_NAME}" "stage/${BIN_NAME}"
+          cp README.md LICENSE stage/
+
+          if [[ "${ARCHIVE_EXT}" == "tar.gz" ]]; then
+            chmod 0755 "stage/${BIN_NAME}"
+            (cd stage && tar -czf "../dist/${ARCHIVE}" "${BIN_NAME}" README.md LICENSE)
+          elif [[ "${ARCHIVE_EXT}" == "zip" ]]; then
+            if command -v 7z >/dev/null 2>&1; then
+              (cd stage && 7z a -tzip "../dist/${ARCHIVE}" "${BIN_NAME}" README.md LICENSE >/dev/null)
+            else
+              powershell.exe -NoProfile -Command "Compress-Archive -Path 'stage/*' -DestinationPath 'dist/${ARCHIVE}' -Force"
+            fi
+          else
+            echo "::error::Unsupported archive format '${ARCHIVE_EXT}'"
+            exit 1
+          fi
+
+          if command -v sha256sum >/dev/null 2>&1; then
+            HASH="$(sha256sum "dist/${ARCHIVE}" | awk '{print $1}')"
+          else
+            HASH="$(shasum -a 256 "dist/${ARCHIVE}" | awk '{print $1}')"
+          fi
+          printf '%s  %s\n' "${HASH}" "${ARCHIVE}" > "dist/${ARCHIVE}.sha256"
+
+          cat "dist/${ARCHIVE}.sha256"
+          echo "archive=${ARCHIVE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload target package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.target }}
+          path: |
+            dist/${{ steps.package.outputs.archive }}
+            dist/${{ steps.package.outputs.archive }}.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Consolidate, Attest & Publish
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all target artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: dist
+
+      - name: Consolidate and verify SHA256SUMS
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          IS_TAG: ${{ needs.validate.outputs.is_tag }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sha_files=(dist/*.sha256)
+          if [[ "${#sha_files[@]}" -ne 5 ]]; then
+            echo "::error::Expected 5 target .sha256 files in dist/, found ${#sha_files[@]}"
+            ls -la dist/
+            exit 1
+          fi
+
+          sort -k2 dist/*.sha256 > dist/SHA256SUMS
+          rm -f dist/*.sha256
+          (cd dist && sha256sum -c SHA256SUMS)
+
+          {
+            echo "## Release Artifacts (\`${TAG}\`)"
+            echo ""
+            echo "- **Version**: \`${VERSION}\`"
+            echo "- **Tag Push**: \`${IS_TAG}\`"
+            echo "- **Prerelease**: \`${PRERELEASE}\`"
+            echo ""
+            echo "### \`SHA256SUMS\`"
+            echo '```text'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload consolidated release-dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/gpx-cli-*'
+
+      - name: Publish GitHub Release
+        if: needs.validate.outputs.is_tag == 'true' && inputs.dry_run != true && github.event.inputs.dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${TAG}" dist/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --verify-tag \
+              --generate-notes \
+              ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+          fi
