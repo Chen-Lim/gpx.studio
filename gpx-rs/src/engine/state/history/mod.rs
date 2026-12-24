@@ -110,12 +110,14 @@ impl Diff {
 
 /// Which files differ between two states.
 pub fn diff_between(prev: Option<&Files>, cur: Option<&Files>) -> Diff {
-    let prev_ids: HashSet<FileId> = prev.map_or_default(|e| e.keys().copied().collect());
-    let cur_ids: HashSet<FileId> = cur.map_or_default(|e| e.keys().copied().collect());
+    let prev_ids: HashSet<FileId> = prev
+        .map(|e| e.keys().copied().collect())
+        .unwrap_or_default();
+    let cur_ids: HashSet<FileId> = cur.map(|e| e.keys().copied().collect()).unwrap_or_default();
     let mut modified = vec![];
     for id in prev_ids.intersection(&cur_ids) {
-        let before = prev.map_or_default(|e| e.get(id));
-        let after = cur.map_or_default(|e| e.get(id));
+        let before = prev.and_then(|e| e.get(id));
+        let after = cur.and_then(|e| e.get(id));
         if !before.zip(after).is_some_and(|(b, a)| Rc::ptr_eq(b, a)) {
             modified.push(*id);
         }

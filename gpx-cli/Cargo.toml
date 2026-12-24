@@ -2,6 +2,7 @@
 name = "gpx-cli"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 description = "Pure-Rust single-binary GIS CLI wrapping gpx-engine for AI Agents"
 
 [lib]
