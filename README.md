@@ -1,5 +1,8 @@
 # `gpx-cli`
 
+[![CI](https://github.com/Chen-Lim/gpx.studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Chen-Lim/gpx.studio/actions/workflows/ci.yml)
+[![Release](https://github.com/Chen-Lim/gpx.studio/actions/workflows/release.yml/badge.svg)](https://github.com/Chen-Lim/gpx.studio/actions/workflows/release.yml)
+
 A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/) — designed for both **AI Agents** (structured JSON output, semantic exit codes, stateless in-memory pipelines) and humans.
 
 ## Features
@@ -20,7 +23,69 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
 - **Stateless In-Memory Pipelines (`pipeline`)**:
   - Chain `match`, `calibrate_elevation`, `simplify`, `clip`, `time`, `metadata`, `waypoint_add`, `export`, etc. in one pass without intermediate files.
 
-## Build & Install
+## Install & Build
+
+### Prebuilt Binaries
+
+Prebuilt standalone binaries are published on [GitHub Releases](https://github.com/Chen-Lim/gpx.studio/releases) for every `vX.Y.Z` tag across 5 targets (including 100% static `musl` Linux builds with bundled SQLite and pure-Rust TLS):
+
+| Platform | Target Triple | Archive |
+| :--- | :--- | :--- |
+| Linux (x86_64, static `musl`) | `x86_64-unknown-linux-musl` | `gpx-cli-<tag>-x86_64-unknown-linux-musl.tar.gz` |
+| Linux (ARM64, static `musl`) | `aarch64-unknown-linux-musl` | `gpx-cli-<tag>-aarch64-unknown-linux-musl.tar.gz` |
+| macOS (Apple Silicon) | `aarch64-apple-darwin` | `gpx-cli-<tag>-aarch64-apple-darwin.tar.gz` |
+| macOS (Intel x86_64) | `x86_64-apple-darwin` | `gpx-cli-<tag>-x86_64-apple-darwin.tar.gz` |
+| Windows (x86_64 MSVC) | `x86_64-pc-windows-msvc` | `gpx-cli-<tag>-x86_64-pc-windows-msvc.zip` |
+
+#### Download & Verify (`SHA256SUMS` + Build Provenance)
+
+**Linux / macOS:**
+
+```bash
+TAG="v0.1.0"
+TARGET="x86_64-unknown-linux-musl" # or aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
+ARCHIVE="gpx-cli-${TAG}-${TARGET}.tar.gz"
+BASE_URL="https://github.com/Chen-Lim/gpx.studio/releases/download/${TAG}"
+
+# 1. Download archive and consolidated checksums
+curl -fsSLO "${BASE_URL}/${ARCHIVE}"
+curl -fsSLO "${BASE_URL}/SHA256SUMS"
+
+# 2. Verify SHA-256 checksum (Linux `sha256sum` or macOS `shasum`)
+if command -v sha256sum >/dev/null 2>&1; then
+  grep "  ${ARCHIVE}\$" SHA256SUMS | sha256sum -c -
+else
+  grep "  ${ARCHIVE}\$" SHA256SUMS | shasum -a 256 -c -
+fi
+
+# (Optional) Verify GitHub SLSA build provenance attestation via GitHub CLI
+gh attestation verify "${ARCHIVE}" -R Chen-Lim/gpx.studio
+
+# 3. Extract and install
+tar -xzf "${ARCHIVE}" gpx-cli
+sudo install -m 0755 gpx-cli /usr/local/bin/gpx-cli
+gpx-cli --version
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$Tag = "v0.1.0"
+$Archive = "gpx-cli-$Tag-x86_64-pc-windows-msvc.zip"
+$BaseUrl = "https://github.com/Chen-Lim/gpx.studio/releases/download/$Tag"
+
+Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $Archive
+Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS" -OutFile SHA256SUMS
+
+$Expected = (Select-String -Path SHA256SUMS -Pattern "  $([regex]::Escape($Archive))$").Line.Split(" ")[0]
+$Actual = (Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLower()
+if ($Actual -ne $Expected) { throw "SHA-256 mismatch: expected $Expected, got $Actual" }
+
+Expand-Archive -Path $Archive -DestinationPath .\gpx-cli-bin -Force
+.\gpx-cli-bin\gpx-cli.exe --version
+```
+
+### Build from Source
 
 Requires Rust 1.88+ (edition 2024).
 
