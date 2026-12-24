@@ -1,0 +1,49 @@
+# cargo-deny configuration for gpx.studio (gpx-engine + gpx-cli)
+# Documentation: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "warn"
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "rusqlite 0.41+ (libsqlite3-sys 0.39+) requires Rust 1.89, above workspace MSRV 1.88; gpx-cli only opens local user-owned DEM tile caches (<region>/dem.sqlite) without WAL mode" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice (no CVE and no drop-in upgrade; gpx-engine public API uses chrono timestamps)" },
+]
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    { crate = "openssl", reason = "Pure-Rust CLI uses rustls; OpenSSL is forbidden" },
+    { crate = "openssl-sys", reason = "Pure-Rust CLI uses rustls; native OpenSSL bindings are forbidden" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
