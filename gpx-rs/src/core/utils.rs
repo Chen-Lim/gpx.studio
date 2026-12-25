@@ -25,7 +25,7 @@ pub fn time_diff(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 /// Computes the speed in km/h for a given distance in kilometers and a time in milliseconds.
 /// Unknown if the time is not a positive duration.
 pub fn speed(distance: f64, time: i64) -> Option<f64> {
-    (time > 0).then(|| distance / (time as f64 / 3_600_000.0))
+    (time > 0).then_some(distance / (time as f64 / 3_600_000.0))
 }
 
 pub fn slope(ele: f64, distance: f64) -> f64 {
