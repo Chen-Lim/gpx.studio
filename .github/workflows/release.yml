@@ -29,7 +29,7 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Validate crate and tag versions
         id: meta
@@ -133,7 +133,7 @@ jobs:
             can_smoke: true
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install musl-tools
         if: contains(matrix.target, 'musl')
