@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Chen-Lim/gpx.studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Chen-Lim/gpx.studio/actions/workflows/ci.yml)
 [![Release](https://github.com/Chen-Lim/gpx.studio/actions/workflows/release.yml/badge.svg)](https://github.com/Chen-Lim/gpx.studio/actions/workflows/release.yml)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/) — designed for both **AI Agents** (structured JSON output, semantic exit codes, stateless in-memory pipelines) and humans.
 
@@ -245,4 +246,4 @@ This repository is maintained as an independent project decoupled from upstream.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT-NC (`MIT + NO CLAUDE License`, `MITNC-1.0`) — see [LICENSE](LICENSE).
