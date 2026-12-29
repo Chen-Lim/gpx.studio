@@ -1,0 +1,12 @@
+---
+description: Code sync uses Origin instead of GitHub
+alwaysApply: true
+---
+
+# Code sync uses Origin
+
+This repository's source of truth is Origin: `https://origin.cursor.com/carlim/gpx.studio`.
+
+- Fetch, pull, push, create branches, and open pull requests against Origin.
+- Do not push to GitHub, and do not sync this checkout from `github.com/Chen-Lim/gpx.studio`.
+- The GitHub repository is no longer the upstream for this project.
