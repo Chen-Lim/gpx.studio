@@ -107,7 +107,12 @@ impl Apply for InsertAnchor {
             let ratio = closest.ratio;
             let mut point: Trackpoint = a.clone();
             point.coordinates = closest.projection;
-            point.ele = (1.0 - ratio) * a.ele + ratio * b.ele;
+            point.has_ele = a.has_ele && b.has_ele;
+            point.ele = if point.has_ele {
+                (1.0 - ratio) * a.ele + ratio * b.ele
+            } else {
+                0.0
+            };
             point.time = a
                 .time
                 .zip(b.time)

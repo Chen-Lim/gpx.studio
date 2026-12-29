@@ -1,4 +1,4 @@
-//! The GPX engine, and `api`, what the interfaces to it (the web page, the desktop app) share.
+//! The GPX engine, and `api`, the typed interface that workspace hosts such as `gpx-cli` use.
 
 pub mod api;
 mod core;

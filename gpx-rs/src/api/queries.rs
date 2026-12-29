@@ -144,6 +144,11 @@ buffers!(
     ele
 );
 
+/// Whether each selected trackpoint has a real elevation, in the same order as [`ele`].
+pub fn ele_present<H: History>(engine: &Engine<H>) -> &[bool] {
+    &engine.statistics().ele_present
+}
+
 macro_rules! optional_buffers {
     ($($name:ident: $type:ty),*) => {$(
         /// `None` when no trackpoint of the selection has the value, else an entry per trackpoint,

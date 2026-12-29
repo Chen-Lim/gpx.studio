@@ -81,6 +81,13 @@ pub enum Commands {
     /// Set track/route display style (`--color`, `--opacity`, `--width`).
     Style(edit::StyleArgs),
 
+    /// Write back window-smoothed elevations using the engine statistics window.
+    Smooth(edit::SmoothArgs),
+
+    /// Insert or mark a routing anchor at `--at lat,lon`.
+    #[command(name = "insert-anchor", alias = "insert_anchor")]
+    InsertAnchor(edit::InsertAnchorArgs),
+
     /// Export GPX with selective extension stripping (`--no-time`, `--no-hr`, etc.).
     Export(edit::ExportArgs),
 
@@ -113,6 +120,8 @@ pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult
         Commands::Waypoint(args) => waypoint::run_waypoint(args, output),
         Commands::Metadata(args) => edit::run_metadata(args, output),
         Commands::Style(args) => edit::run_style(args, output),
+        Commands::Smooth(args) => edit::run_smooth(args, output),
+        Commands::InsertAnchor(args) => edit::run_insert_anchor(args, output),
         Commands::Export(args) => edit::run_export(args, output),
         Commands::Config(args) => config_cmd::run_config(args, config, output),
         Commands::Pipeline(args) => pipeline::run_pipeline(args, config, output),
@@ -130,12 +139,14 @@ mod tests {
     use super::*;
     use crate::commands::config_cmd::{build_config_paths, init_config_at};
     use crate::commands::edit::{
-        ClipArgs, ConvertArgs, CropArgs, ExportArgs, ExtractArgs, LoopStartArgs, MergeArgs,
-        MergeKind, MetadataArgs, ReverseArgs, RoundTripArgs, SimplifyArgs, SplitArgs, SplitLevel,
-        StyleArgs, TimeArgs,
+        ClipArgs, ConvertArgs, CropArgs, ExportArgs, ExtractArgs, InsertAnchorArgs, LoopStartArgs,
+        MergeArgs, MergeKind, MetadataArgs, ReverseArgs, RoundTripArgs, SimplifyArgs, SmoothArgs,
+        SplitArgs, SplitLevel, StyleArgs, TimeArgs,
     };
     use crate::commands::inspect::{build_info, build_stats, parse_slice};
-    use crate::commands::io::{OutputArgs, SelectorArgs, file_counts, load_single_file};
+    use crate::commands::io::{
+        OutputArgs, SelectorArgs, apply_selector, file_counts, load_single_file,
+    };
     use crate::commands::pipeline::{PipelineArgs, PipelineSpec, execute_pipeline_steps};
     use crate::commands::waypoint::{WaypointAction, WaypointArgs, list_waypoints};
     use crate::types::{BBox, LatLon};
@@ -860,5 +871,616 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(parsed_route.command, Commands::Route(_)));
+
+        let parsed_smooth = TestCli::try_parse_from([
+            "gpx-cli", "smooth", "in.gpx", "--window", "80", "-o", "out.gpx",
+        ])
+        .unwrap();
+        assert!(matches!(parsed_smooth.command, Commands::Smooth(_)));
+
+        let parsed_anchor = TestCli::try_parse_from([
+            "gpx-cli",
+            "insert-anchor",
+            "in.gpx",
+            "--at",
+            "50.7905,4.4051",
+            "-o",
+            "out.gpx",
+        ])
+        .unwrap();
+        assert!(matches!(parsed_anchor.command, Commands::InsertAnchor(_)));
+    }
+
+    #[test]
+    fn test_smooth_reduces_elevation_jitter() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("noisy.gpx");
+        let output = dir.path().join("smoothed.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>100.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"><ele>130.0</ele></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele>100.0</ele></trkpt>
+    <trkpt lat="50.7906" lon="4.4006"><ele>130.0</ele></trkpt>
+    <trkpt lat="50.7908" lon="4.4008"><ele>100.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+
+        edit::run_smooth(
+            SmoothArgs {
+                input: input.display().to_string(),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(output.display().to_string()),
+                    in_place: false,
+                },
+                window: 100.0,
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+
+        let (orig, _) = load_single_file(&input.display().to_string()).unwrap();
+        let (smoothed, _) = load_single_file(&output.display().to_string()).unwrap();
+        let before = queries::ele(&orig);
+        let after = queries::ele(&smoothed);
+        assert_eq!(before.len(), after.len());
+        assert!((after[0] - before[0]).abs() < 1e-9);
+        assert!((after[after.len() - 1] - before[before.len() - 1]).abs() < 1e-9);
+        let jitter = |eles: &[f64]| eles.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>();
+        assert!(
+            jitter(after) < jitter(before),
+            "expected smoother elevations, before={} after={}",
+            jitter(before),
+            jitter(after)
+        );
+        assert!((after[1] - 130.0).abs() > 1.0);
+    }
+
+    #[test]
+    fn test_smooth_skips_missing_elevations() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("missing_ele.gpx");
+        let output = dir.path().join("smoothed.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>120.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"><ele>120.0</ele></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"></trkpt>
+    <trkpt lat="50.7906" lon="4.4006"><ele>120.0</ele></trkpt>
+    <trkpt lat="50.7908" lon="4.4008"><ele>120.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+
+        edit::run_smooth(
+            SmoothArgs {
+                input: input.display().to_string(),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(output.display().to_string()),
+                    in_place: false,
+                },
+                window: 100.0,
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+
+        let (smoothed, _) = load_single_file(&output.display().to_string()).unwrap();
+        let after = queries::ele(&smoothed);
+        assert_eq!(after.len(), 5);
+        assert!(
+            (after[2] - 0.0).abs() < 1e-9,
+            "missing elevation should stay 0, got {}",
+            after[2]
+        );
+        for (i, ele) in after.iter().enumerate() {
+            if i == 2 {
+                continue;
+            }
+            assert!(
+                (*ele - 120.0).abs() < 1e-6,
+                "real elevation at {i} was pulled toward sea level: {ele}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_smooth_includes_real_zero_elevation() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("sea_level.gpx");
+        let output = dir.path().join("smoothed.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>10.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"><ele>0.0</ele></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele>10.0</ele></trkpt>
+    <trkpt lat="50.7906" lon="4.4006"><ele>20.0</ele></trkpt>
+    <trkpt lat="50.7908" lon="4.4008"><ele>10.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+
+        edit::run_smooth(
+            SmoothArgs {
+                input: input.display().to_string(),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(output.display().to_string()),
+                    in_place: false,
+                },
+                window: 100.0,
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+
+        let (smoothed, _) = load_single_file(&output.display().to_string()).unwrap();
+        let after = queries::ele(&smoothed);
+        assert_eq!(after.len(), 5);
+        assert!(
+            after[1] > 0.5,
+            "real 0 m elevation should be smoothed with neighbors, got {}",
+            after[1]
+        );
+        assert!(
+            (after[1] - 0.0).abs() > 0.5,
+            "real 0 m elevation must not be left unchanged as if it were missing"
+        );
+    }
+
+    #[test]
+    fn test_insert_anchor_adds_trackpoint_on_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("anchored.gpx");
+        let (orig, _) = load_single_file(&fixture("simple.gpx")).unwrap();
+        let orig_len = queries::lat(&orig).len();
+        let lat = (queries::lat(&orig)[10] + queries::lat(&orig)[11]) * 0.5;
+        let lon = (queries::lng(&orig)[10] + queries::lng(&orig)[11]) * 0.5;
+
+        edit::run_insert_anchor(
+            InsertAnchorArgs {
+                input: fixture("simple.gpx"),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(out_path.display().to_string()),
+                    in_place: false,
+                },
+                at: LatLon::new(lat, lon).unwrap(),
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+
+        let (anchored, id) = load_single_file(&out_path.display().to_string()).unwrap();
+        let (pts, _) = file_counts(&anchored, id);
+        assert_eq!(pts, orig_len + 1);
+        let new_lat = queries::lat(&anchored)[11];
+        let new_lon = queries::lng(&anchored)[11];
+        assert!((new_lat - lat).abs() < 1e-4, "{new_lat} vs {lat}");
+        assert!((new_lon - lon).abs() < 1e-4, "{new_lon} vs {lon}");
+    }
+
+    #[test]
+    fn test_insert_anchor_fails_without_track_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("waypoints_only.gpx");
+        let output = dir.path().join("unchanged.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="50.7900" lon="4.4000"><name>only waypoint</name></wpt>
+</gpx>
+"#,
+        )
+        .unwrap();
+
+        let err = edit::run_insert_anchor(
+            InsertAnchorArgs {
+                input: input.display().to_string(),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(output.display().to_string()),
+                    in_place: false,
+                },
+                at: LatLon::new(50.7900, 4.4000).unwrap(),
+            },
+            OutputMode::Json,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("no track segments"),
+            "unexpected error: {err}"
+        );
+        assert!(!output.exists(), "must not write an unchanged file");
+
+        let (mut engine, file_id) = load_single_file(&input.display().to_string()).unwrap();
+        apply_selector(&mut engine, file_id, &SelectorArgs::default()).unwrap();
+        let pipeline_err =
+            edit::apply_insert_anchor(&mut engine, LatLon::new(50.7900, 4.4000).unwrap())
+                .unwrap_err();
+        assert!(
+            pipeline_err.to_string().contains("no track segments"),
+            "unexpected pipeline error: {pipeline_err}"
+        );
+    }
+
+    #[test]
+    fn test_empty_elevation_tags_are_missing() {
+        let empty = br#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>10.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"><ele/></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele></ele></trkpt>
+    <trkpt lat="50.7906" lon="4.4006"><ele>0.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("empty_ele.gpx");
+        let output = dir.path().join("smoothed.gpx");
+        fs::write(&input, empty).unwrap();
+        edit::run_smooth(
+            SmoothArgs {
+                input: input.display().to_string(),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(output.display().to_string()),
+                    in_place: false,
+                },
+                window: 100.0,
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+        let (mut loaded, loaded_id) = load_single_file(&input.display().to_string()).unwrap();
+        apply_selector(&mut loaded, loaded_id, &SelectorArgs::default()).unwrap();
+        assert_eq!(queries::ele_present(&loaded), &[true, false, false, true]);
+
+        let (smoothed, _) = load_single_file(&output.display().to_string()).unwrap();
+        let after = queries::ele(&smoothed);
+        assert!((after[1] - 0.0).abs() < 1e-9);
+        assert!((after[2] - 0.0).abs() < 1e-9);
+        assert!(
+            (after[3] - 0.0).abs() < 1e-9,
+            "real 0 m must stay a real elevation"
+        );
+    }
+
+    #[test]
+    fn test_route_path_points_missing_when_neighbor_has_no_elevation() {
+        let data = br#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxx="http://www.garmin.com/xmlschemas/GpxExtensions/v3">
+  <rte>
+    <rtept lat="46.5400" lon="6.6500">
+      <ele>100.0</ele>
+      <extensions><gpxx:RoutePointExtension>
+        <gpxx:rpt lat="46.5401" lon="6.6501"/>
+      </gpxx:RoutePointExtension></extensions>
+    </rtept>
+    <rtept lat="46.5402" lon="6.6502"></rtept>
+  </rte>
+</gpx>
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("route_missing.gpx");
+        fs::write(&input, data).unwrap();
+        let (mut engine, id) = load_single_file(&input.display().to_string()).unwrap();
+        apply_selector(&mut engine, id, &SelectorArgs::default()).unwrap();
+        assert_eq!(queries::ele_present(&engine), &[true, false, false]);
+    }
+
+    #[test]
+    fn test_pipeline_smooth_follows_presence_after_reverse_and_crop() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("presence.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>120.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele>130.0</ele></trkpt>
+    <trkpt lat="50.7906" lon="4.4006"><ele>140.0</ele></trkpt>
+    <trkpt lat="50.7908" lon="4.4008"><ele>150.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+
+        let reversed = dir.path().join("reversed_smooth.gpx");
+        let reverse_spec = dir.path().join("reverse.json");
+        fs::write(
+            &reverse_spec,
+            serde_json::json!({
+                "input": input.display().to_string(),
+                "output": reversed.display().to_string(),
+                "steps": [
+                    { "op": "reverse" },
+                    { "op": "smooth", "window": 100.0 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        pipeline::run_pipeline(
+            PipelineArgs {
+                spec: reverse_spec.display().to_string(),
+                input: None,
+                out: None,
+            },
+            &Config::default(),
+            OutputMode::Json,
+        )
+        .unwrap();
+        let (rev, _) = load_single_file(&reversed.display().to_string()).unwrap();
+        let rev_ele = queries::ele(&rev);
+        assert_eq!(rev_ele.len(), 5);
+        assert!(
+            (rev_ele[3] - 0.0).abs() < 1e-9,
+            "missing elevation should follow the reversed point, got {}",
+            rev_ele[3]
+        );
+        assert!(
+            rev_ele[2] > 120.0,
+            "real elevation next to a missing point was pulled toward sea level: {}",
+            rev_ele[2]
+        );
+
+        let cropped = dir.path().join("cropped_smooth.gpx");
+        let crop_spec = dir.path().join("crop.json");
+        fs::write(
+            &crop_spec,
+            serde_json::json!({
+                "input": input.display().to_string(),
+                "output": cropped.display().to_string(),
+                "steps": [
+                    { "op": "crop", "start": 1, "end": 4 },
+                    { "op": "smooth", "window": 100.0 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        pipeline::run_pipeline(
+            PipelineArgs {
+                spec: crop_spec.display().to_string(),
+                input: None,
+                out: None,
+            },
+            &Config::default(),
+            OutputMode::Json,
+        )
+        .unwrap();
+        let (crop, _) = load_single_file(&cropped.display().to_string()).unwrap();
+        let crop_ele = queries::ele(&crop);
+        assert_eq!(crop_ele.len(), 4);
+        assert!(
+            (crop_ele[0] - 0.0).abs() < 1e-9,
+            "missing elevation should survive crop, got {}",
+            crop_ele[0]
+        );
+        assert!(
+            crop_ele[1] > 120.0,
+            "smooth after crop treated missing 0 as present: {}",
+            crop_ele[1]
+        );
+    }
+
+    #[test]
+    fn test_smooth_keeps_presence_across_duplicate_coordinates() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("loop_dup.gpx");
+        let output = dir.path().join("smoothed.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>120.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"></trkpt>
+    <trkpt lat="50.7900" lon="4.4000"><ele>140.0</ele></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele>130.0</ele></trkpt>
+    <trkpt lat="50.7906" lon="4.4006"><ele>150.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+        let spec = dir.path().join("dup.json");
+        fs::write(
+            &spec,
+            serde_json::json!({
+                "input": input.display().to_string(),
+                "output": output.display().to_string(),
+                "steps": [
+                    { "op": "reverse" },
+                    { "op": "smooth", "window": 100.0 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        pipeline::run_pipeline(
+            PipelineArgs {
+                spec: spec.display().to_string(),
+                input: None,
+                out: None,
+            },
+            &Config::default(),
+            OutputMode::Json,
+        )
+        .unwrap();
+        let (mut engine, id) = load_single_file(&output.display().to_string()).unwrap();
+        apply_selector(&mut engine, id, &SelectorArgs::default()).unwrap();
+        let present = queries::ele_present(&engine);
+        let ele = queries::ele(&engine);
+        assert_eq!(present, &[true, true, true, false, true]);
+        assert!((ele[3] - 0.0).abs() < 1e-9);
+        assert!(
+            ele[2] > 120.0,
+            "real elevation sharing a coordinate with the start was treated as missing: {}",
+            ele[2]
+        );
+    }
+
+    #[test]
+    fn test_pipeline_round_trip_keeps_real_zero_elevation() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("zero.gpx");
+        let output = dir.path().join("out.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>10.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"><ele>0.0</ele></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele>10.0</ele></trkpt>
+    <trkpt lat="50.7906" lon="4.4006"><ele>20.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+        let spec = dir.path().join("rt.json");
+        fs::write(
+            &spec,
+            serde_json::json!({
+                "input": input.display().to_string(),
+                "output": output.display().to_string(),
+                "steps": [
+                    { "op": "round_trip" },
+                    { "op": "smooth", "window": 100.0 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        pipeline::run_pipeline(
+            PipelineArgs {
+                spec: spec.display().to_string(),
+                input: None,
+                out: None,
+            },
+            &Config::default(),
+            OutputMode::Json,
+        )
+        .unwrap();
+        let (mut engine, id) = load_single_file(&output.display().to_string()).unwrap();
+        apply_selector(&mut engine, id, &SelectorArgs::default()).unwrap();
+        assert!(queries::ele_present(&engine).iter().all(|present| *present));
+        assert!(
+            queries::ele(&engine)[1] > 0.5,
+            "real 0 m after round_trip was treated as missing: {}",
+            queries::ele(&engine)[1]
+        );
+    }
+
+    #[test]
+    fn test_smooth_reads_cdata_and_character_reference_elevations() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("cdata.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele><![CDATA[120.0]]></ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"><ele>&#49;&#50;&#48;.0</ele></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele>120.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+        let (mut engine, id) = load_single_file(&input.display().to_string()).unwrap();
+        apply_selector(&mut engine, id, &SelectorArgs::default()).unwrap();
+        assert_eq!(queries::ele_present(&engine), &[true, true, true]);
+        assert!((queries::ele(&engine)[0] - 120.0).abs() < 1e-9);
+        assert!((queries::ele(&engine)[1] - 120.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_selected_elevation_update_does_not_mark_other_tracks_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("two_tracks.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>
+    <trkpt lat="50.7900" lon="4.4000"><ele>100.0</ele></trkpt>
+    <trkpt lat="50.7902" lon="4.4002"><ele>110.0</ele></trkpt>
+    <trkpt lat="50.7904" lon="4.4004"><ele>120.0</ele></trkpt>
+  </trkseg></trk>
+  <trk><trkseg>
+    <trkpt lat="50.7910" lon="4.4010"><ele>120.0</ele></trkpt>
+    <trkpt lat="50.7912" lon="4.4012"></trkpt>
+    <trkpt lat="50.7914" lon="4.4014"><ele>130.0</ele></trkpt>
+    <trkpt lat="50.7916" lon="4.4016"><ele>140.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#,
+        )
+        .unwrap();
+        let (mut engine, id) = load_single_file(&input.display().to_string()).unwrap();
+        apply_selector(
+            &mut engine,
+            id,
+            &SelectorArgs {
+                track: Some(0),
+                segment: None,
+                route: None,
+            },
+        )
+        .unwrap();
+        let selected = queries::ele(&engine).len();
+        let eles = vec![200.0; selected];
+        let outcome = gpx_engine::api::commands::elevation(&mut engine, &eles);
+        crate::commands::io::check_outcome(&outcome, "elevation").unwrap();
+
+        apply_selector(
+            &mut engine,
+            id,
+            &SelectorArgs {
+                track: Some(1),
+                segment: None,
+                route: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(queries::ele_present(&engine), &[true, false, true, true]);
+        edit::apply_smooth(&mut engine, 100.0).unwrap();
+        assert!(
+            (queries::ele(&engine)[1] - 0.0).abs() < 1e-9,
+            "unselected missing elevation was treated as present"
+        );
+        assert!(
+            queries::ele(&engine)[2] > 120.0,
+            "smooth pulled a neighbor toward a missing 0: {}",
+            queries::ele(&engine)[2]
+        );
     }
 }

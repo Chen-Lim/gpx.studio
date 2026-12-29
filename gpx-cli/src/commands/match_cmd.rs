@@ -84,7 +84,7 @@ fn match_segment_in_place(
         .map(|p| TracePoint {
             lat: p.coordinates.lat,
             lon: p.coordinates.lng,
-            ele: Some(p.ele),
+            ele: p.has_ele.then_some(p.ele),
             time_ms: p.time,
             hr: p.hr.map(f64::from),
             cad: p.cad.map(f64::from),
@@ -173,7 +173,12 @@ fn match_segment_in_place(
                 lng: matched.path.lng[i],
                 lat: matched.path.lat[i],
             },
-            ele: matched.path.ele[i],
+            ele: if matched.path.ele[i].is_finite() {
+                matched.path.ele[i]
+            } else {
+                0.0
+            },
+            has_ele: matched.path.ele[i].is_finite(),
             time: matched.time_ms.get(i).copied().flatten(),
             atemp,
             hr,

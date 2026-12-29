@@ -28,7 +28,13 @@ impl Apply for Elevation<'_> {
 
         let mut ele = self.ele.iter().copied();
         update_segments(state, &locations, |_, segment| {
-            segment.update_all(|_, pt| pt.ele = ele.next().unwrap_or(pt.ele));
+            segment.update_all(|_, pt| {
+                let value = ele.next().unwrap_or(pt.ele);
+                if value.is_finite() {
+                    pt.ele = value;
+                    pt.has_ele = true;
+                }
+            });
         });
         Ok(())
     }

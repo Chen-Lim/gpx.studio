@@ -1,5 +1,4 @@
-//! What crosses to the frontend, as plain data (serde): the shapes of the objects that the frontend
-//! reads, which `wasm/src/ts.rs` declares in TypeScript. Ids are hyphenated UUID strings, times
+//! What crosses to a host, as plain data (serde). Ids are hyphenated UUID strings, times
 //! are numbers (ms since the epoch), absent fields are skipped.
 
 use crate as engine;
@@ -47,7 +46,7 @@ impl Outcome {
         }
     }
 
-    /// The outcome of a frontend that knows nothing of the engine: all the files are added, and the
+    /// The outcome of a caller that knows nothing of the engine: all the files are added, and the
     /// order, the selection and the clipboard are to be read.
     pub fn everything<H: History>(engine: &engine::Engine<H>) -> Self {
         Self {
@@ -230,7 +229,7 @@ impl From<Selection> for engine::Selection {
 }
 
 /// Where moved elements go. A negative index is the start, an infinite one the end (which JSON
-/// writes as `null`, so the frontend sends a very large number instead).
+/// writes as `null`, so a caller may send a very large number instead).
 #[derive(Deserialize)]
 #[serde(
     tag = "type",

@@ -370,7 +370,9 @@ fn write_point(
     let has_track_point_extension = atemp.is_some() || hr.is_some() || cad.is_some() || has_osm;
 
     write_coordinates(w, tag, point.coordinates).write_inner_content(|w| {
-        number(w, "ele", point.ele)?;
+        if point.has_ele {
+            number(w, "ele", point.ele)?;
+        }
         if options.time {
             time(w, point.time)?;
         }

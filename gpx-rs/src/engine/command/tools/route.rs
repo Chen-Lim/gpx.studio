@@ -115,6 +115,7 @@ impl Apply for Reroute<'_> {
                     lat: self.lat[i],
                 },
                 ele: self.ele[i],
+                has_ele: self.ele[i].is_finite(),
                 surface: surface[i],
                 highway: highway[i],
                 sac_scale: sac_scale[i],

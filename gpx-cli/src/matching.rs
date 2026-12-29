@@ -1132,7 +1132,7 @@ impl MatchedTraceBuilder {
     fn push_trace_point(&mut self, point: LatLon, obs: &TracePoint, attrs: OsmAttributes) {
         self.push(
             point,
-            obs.ele.unwrap_or(0.0),
+            obs.ele.unwrap_or(f64::NAN),
             attrs,
             obs.time_ms,
             obs.hr,
@@ -1198,7 +1198,7 @@ fn emit_interpolated_segment(
             k as f64 / (m - 1) as f64
         };
 
-        let ele = interp_opt_f64(obs_a.ele, obs_b.ele, frac, is_first, is_last).unwrap_or(0.0);
+        let ele = interp_opt_f64(obs_a.ele, obs_b.ele, frac, is_first, is_last).unwrap_or(f64::NAN);
         let time_ms = interp_opt_i64(obs_a.time_ms, obs_b.time_ms, frac, is_first, is_last);
         let hr = interp_opt_f64(obs_a.hr, obs_b.hr, frac, is_first, is_last);
         let cad = interp_opt_f64(obs_a.cad, obs_b.cad, frac, is_first, is_last);
@@ -1704,7 +1704,8 @@ fn match_via_remote_api(
         };
         builder.push(
             coord,
-            interp_opt_f64(first_obs.ele, last_obs.ele, frac, is_first, is_last).unwrap_or(0.0),
+            interp_opt_f64(first_obs.ele, last_obs.ele, frac, is_first, is_last)
+                .unwrap_or(f64::NAN),
             OsmAttributes::default(),
             interp_opt_i64(first_obs.time_ms, last_obs.time_ms, frac, is_first, is_last),
             interp_opt_f64(first_obs.hr, last_obs.hr, frac, is_first, is_last),

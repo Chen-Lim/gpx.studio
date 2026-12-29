@@ -8,7 +8,7 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
 
 ## Features
 
-- **Full `gpx-engine` GPX 1.1 toolkit**: inspect, compute elevation/slope/sensor/OSM statistics, simplify (`reduce`), clip (`clean`), crop, split, merge, extract, reverse, round-trip, loop-start, convert tracks/routes, shift/synthesize timestamps, manage waypoints, edit metadata/styles, and selectively strip extensions.
+- **Full `gpx-engine` GPX 1.1 toolkit**: inspect, compute elevation/slope/sensor/OSM statistics, simplify (`reduce`), clip (`clean`), crop, split, merge, extract, reverse, round-trip, loop-start, convert tracks/routes, shift/synthesize timestamps, manage waypoints, edit metadata/styles, smooth elevation, insert routing anchors, and selectively strip extensions.
 - **Dual-mode Routing (`route`)**:
   - **Offline**: Pure-Rust A* router on compact binary `RoadGraph` packs (`roads.bin`) with 8 activity profiles (`foot`, `bike`, `racing-bike`, `gravel-bike`, `mountain-bike`, `motorcycle`, `water`, `railway`).
   - **Online**: GraphHopper (`foot`, `bike`, `racing-bike`, `gravel-bike`, `mountain-bike`, `motorcycle`) and BRouter (`water`, `railway`), matching `gpx.studio` defaults.
@@ -22,7 +22,7 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
 - **Offline Region Packs (`region`)**:
   - Manage named offline packs (`manifest.json`, `dem.sqlite`, `roads.bin`) via Overpass/DEM tile download or local `.osm.pbf` import, with manual ETag/Last-Modified updates.
 - **Stateless In-Memory Pipelines (`pipeline`)**:
-  - Chain `match`, `calibrate_elevation`, `simplify`, `clip`, `time`, `metadata`, `waypoint_add`, `export`, etc. in one pass without intermediate files.
+  - Chain `match`, `calibrate_elevation`, `simplify`, `smooth`, `clip`, `insert_anchor`, `time`, `metadata`, `waypoint_add`, `export`, etc. in one pass without intermediate files.
 
 ## Install & Build
 
@@ -88,7 +88,9 @@ Expand-Archive -Path $Archive -DestinationPath .\gpx-cli-bin -Force
 
 ### Build from Source
 
-Requires Rust 1.88+ (edition 2024).
+Requires **Rust 1.89+**. The crates use edition 2024, so an older default toolchain (for example Rust 1.83 on some Linux distributions) cannot compile this repository. `rust-toolchain.toml` pins 1.89; with rustup, that file is enough to select a usable toolchain.
+
+The workspace MSRV is 1.89 because `gpx-cli` depends on `rusqlite` 0.44, which declares Rust 1.89.
 
 ```bash
 # Build release binary
@@ -179,6 +181,8 @@ EOF
 | `waypoint list\|add\|edit\|move\|remove` | | Waypoint CRUD (0-based index or UUID) |
 | `metadata` | | Set track/file `--name` and `--desc` |
 | `style` | | Set display `--color`, `--opacity`, `--width` |
+| `smooth` | | Write back window-smoothed elevations (`--window` meters, default 100) |
+| `insert-anchor` | | Insert or mark a routing anchor at `--at lat,lon` |
 | `export` | | Export GPX with selective stripping (`--no-time`, `--no-hr`, `--no-cad`, `--no-atemp`, `--no-power`, `--no-osm`) |
 | `pipeline` | | Run a JSON multi-step pipeline in memory |
 | `config show\|init\|path` | | Show, initialize, or locate configuration and data directories |
@@ -246,4 +250,8 @@ This repository is maintained as an independent project decoupled from upstream.
 
 ## License
 
-MIT-NC (`MIT + NO CLAUDE License`, `MITNC-1.0`) — see [LICENSE](LICENSE).
+This repository is licensed under MIT-NC (`MIT + NO CLAUDE License`, `MITNC-1.0`) — see [LICENSE](LICENSE).
+
+[`gpx-engine`](gpx-rs/) originates from [`gpxstudio/gpx.studio`](https://github.com/gpxstudio/gpx.studio), which was published under the MIT License. The upstream MIT grant still covers that original engine code: redistributors must keep the MIT copyright and permission notice for those portions. MITNC-1.0 is the license of this repository as a maintained whole, including later CLI work. It adds a No Claude exclusion on top of MIT-style permissions. MITNC-1.0 does not erase the upstream MIT notice, and the upstream MIT license does not cancel the MITNC-1.0 terms that apply to this repository.
+
+See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).

@@ -37,6 +37,7 @@ impl Apply for New<'_> {
                             lat: point.lat,
                         },
                         ele: point.ele,
+                        has_ele: true,
                         ..Default::default()
                     }],
                 );

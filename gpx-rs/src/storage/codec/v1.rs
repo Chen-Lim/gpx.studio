@@ -2,6 +2,7 @@
 //! compares the bytes they give with the ones of a fixture). A change of the form is a new
 //! version, next to this one, that the decoders convert from.
 
+#[cfg(test)]
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -240,6 +241,8 @@ impl From<Trackpoint1> for Trackpoint {
                 lat: point.lat,
             },
             ele: point.ele,
+            // Version 1 stored every elevation and had no presence field.
+            has_ele: true,
             time: point.time,
             atemp: point.atemp,
             hr: point.hr,
@@ -321,12 +324,14 @@ pub struct TrackpointChunk1 {
 }
 
 /// The names of a category used by a chunk, with their position in the list of the chunk.
+#[cfg(test)]
 struct LocalNames<'a> {
     table: &'a Categories,
     names: Vec<String>,
     local: HashMap<u8, u8>,
 }
 
+#[cfg(test)]
 impl<'a> LocalNames<'a> {
     fn new(table: &'a Categories) -> Self {
         Self {
@@ -358,6 +363,7 @@ fn codes_of(names: &[String], table: &mut Categories) -> Vec<Option<u8>> {
 }
 
 impl TrackpointChunk1 {
+    #[cfg(test)]
     pub fn new(points: &[Trackpoint], categories: &TrackpointCategories) -> Self {
         let mut surface = LocalNames::new(&categories.surface);
         let mut highway = LocalNames::new(&categories.highway);

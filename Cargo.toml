@@ -4,7 +4,7 @@ default-members = ["gpx-rs", "gpx-cli"]
 resolver = "3"
 
 [workspace.package]
-rust-version = "1.88"
+rust-version = "1.89"
 license-file = "LICENSE"
 publish = false
 

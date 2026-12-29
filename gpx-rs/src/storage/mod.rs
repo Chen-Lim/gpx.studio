@@ -1,7 +1,8 @@
 //! Keeping the files and the settings between sessions.
 //!
-//! The engine does not know where the data goes: the host (the browser, a desktop app...)
-//! implements [`Storage`], and a [`Persister`] works out what to write after each change.
+//! The engine does not know where the data goes: the host implements [`Storage`], and a
+//! [`Persister`] works out what to write after each change. The CLI in this workspace does not
+//! persist engine state; the storage layer remains for hosts that do, and is covered by tests.
 //!
 //! The files are not stored as a whole. Their trackpoints and waypoints are stored in chunks (see
 //! [`crate::Chunked`]) that are written once, under their identity, and a file is a small record
@@ -168,7 +169,7 @@ impl Batch {
 /// Where the data is kept. The implementation belongs to the host; [`MemoryStorage`] is one that
 /// keeps nothing after the session.
 ///
-/// The methods are async because storage often is (IndexedDB), the engine itself is not: it
+/// The methods are async because a host storage may be, while the engine itself is not: it
 /// changes its files at once and the changes are written afterwards, see [`Persister`].
 #[allow(async_fn_in_trait)]
 pub trait Storage {

@@ -203,7 +203,12 @@ fn apply_text(
             stack.pop();
             match stack.last_mut() {
                 Some(GPXElement::Trackpoint(trkpt)) => {
-                    trkpt.ele = e.parse().unwrap_or_default();
+                    if let Ok(ele) = e.parse::<f64>()
+                        && ele.is_finite()
+                    {
+                        trkpt.ele = ele;
+                        trkpt.has_ele = true;
+                    }
                 }
                 Some(GPXElement::Waypoint(wpt)) => {
                     wpt.ele = e.parse().unwrap_or_default();
@@ -386,8 +391,8 @@ struct RouteReader {
     chunk: TrackpointChunk,
     /// The intermediate points that follow the last route point, up to the next one.
     pending: Vec<Trackpoint>,
-    /// Position and elevation of the last route point.
-    previous: Option<(LngLat, f64)>,
+    /// The last route point, whose elevation the following path points are worked out from.
+    previous: Option<Trackpoint>,
 }
 
 impl RouteReader {
@@ -402,17 +407,16 @@ impl RouteReader {
     /// intermediate points that lead from it to the next one.
     fn push_route_point(&mut self, mut rtept: Trackpoint, following: Vec<Trackpoint>) {
         rtept.anchor = Some(0);
-        let here = (rtept.coordinates, rtept.ele);
-        self.flush(Some(here));
-        self.previous = Some(here);
+        self.flush(Some(&rtept));
+        self.previous = Some(rtept.clone());
         self.push(rtept);
         self.pending = following;
     }
 
     /// Adds the pending intermediate points, which lead to the route point `next` if there is one.
-    fn flush(&mut self, next: Option<(LngLat, f64)>) {
+    fn flush(&mut self, next: Option<&Trackpoint>) {
         let mut pending = std::mem::take(&mut self.pending);
-        if let Some(previous) = self.previous {
+        if let Some(previous) = self.previous.as_ref() {
             interpolate_elevations(&mut pending, previous, next);
         }
         for point in pending {
@@ -431,32 +435,35 @@ impl RouteReader {
 /// Gives the points of a path from `from` to `to` an elevation that goes from the one of the first
 /// to the one of the second, in proportion to the distance along the path. Without `to`, they have
 /// the elevation of `from`.
-fn interpolate_elevations(
-    points: &mut [Trackpoint],
-    from: (LngLat, f64),
-    to: Option<(LngLat, f64)>,
-) {
-    let Some((to_position, to_ele)) = to else {
-        points.iter_mut().for_each(|point| point.ele = from.1);
+fn interpolate_elevations(points: &mut [Trackpoint], from: &Trackpoint, to: Option<&Trackpoint>) {
+    let path_has_ele = from.has_ele && to.is_none_or(|point| point.has_ele);
+    let Some(to) = to else {
+        points.iter_mut().for_each(|point| {
+            point.ele = from.ele;
+            point.has_ele = path_has_ele;
+        });
         return;
     };
     let mut distances = Vec::with_capacity(points.len() + 1);
     let mut total = 0.0;
-    let mut last = from.0;
+    let mut last = from.coordinates;
     for position in points
         .iter()
         .map(|point| point.coordinates)
-        .chain([to_position])
+        .chain([to.coordinates])
     {
         total += distance(last, position);
         distances.push(total);
         last = position;
     }
     for (point, along) in points.iter_mut().zip(distances) {
-        point.ele = if total > 0.0 {
-            from.1 + (to_ele - from.1) * along / total
+        point.has_ele = path_has_ele;
+        point.ele = if !path_has_ele {
+            0.0
+        } else if total > 0.0 {
+            from.ele + (to.ele - from.ele) * along / total
         } else {
-            from.1
+            from.ele
         };
     }
 }
@@ -987,28 +994,51 @@ mod tests {
             coordinates: here(lng),
             ..Default::default()
         };
+        let route_point = |lng: f64, ele: f64| Trackpoint {
+            coordinates: here(lng),
+            ele,
+            has_ele: true,
+            ..Default::default()
+        };
         // evenly spaced points go up evenly
         let mut points = vec![point(1.0), point(2.0), point(3.0)];
-        interpolate_elevations(&mut points, (here(0.0), 100.0), Some((here(4.0), 200.0)));
+        interpolate_elevations(
+            &mut points,
+            &route_point(0.0, 100.0),
+            Some(&route_point(4.0, 200.0)),
+        );
         let ele: Vec<_> = points.iter().map(|p| p.ele.round()).collect();
         assert_eq!(ele, [125.0, 150.0, 175.0]);
 
         // the distance counts, not the number of points
         let mut points = vec![point(1.0)];
-        interpolate_elevations(&mut points, (here(0.0), 0.0), Some((here(4.0), 400.0)));
+        interpolate_elevations(
+            &mut points,
+            &route_point(0.0, 0.0),
+            Some(&route_point(4.0, 400.0)),
+        );
         assert!((points[0].ele - 100.0).abs() < 1e-6);
+        assert!(points[0].has_ele);
 
         // after the last route point, the elevation does not change
         let mut points = vec![point(1.0), point(2.0)];
-        interpolate_elevations(&mut points, (here(0.0), 321.0), None);
-        assert!(points.iter().all(|p| p.ele == 321.0));
+        interpolate_elevations(&mut points, &route_point(0.0, 321.0), None);
+        assert!(points.iter().all(|p| p.ele == 321.0 && p.has_ele));
 
         // route points at the same place
         let mut points = vec![point(0.0)];
-        interpolate_elevations(&mut points, (here(0.0), 10.0), Some((here(0.0), 20.0)));
+        interpolate_elevations(
+            &mut points,
+            &route_point(0.0, 10.0),
+            Some(&route_point(0.0, 20.0)),
+        );
         assert_eq!(points[0].ele, 10.0);
         // nothing between them is fine
-        interpolate_elevations(&mut [], (here(0.0), 1.0), Some((here(1.0), 2.0)));
+        interpolate_elevations(
+            &mut [],
+            &route_point(0.0, 1.0),
+            Some(&route_point(1.0, 2.0)),
+        );
     }
 
     #[test]

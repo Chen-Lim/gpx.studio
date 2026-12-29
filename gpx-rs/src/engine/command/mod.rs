@@ -19,8 +19,8 @@ use crate::State;
 /// A user action that edits the files. Each variant wraps the command's own struct, whose
 /// effect is implemented in its own file (see `Apply`).
 ///
-/// Bulk data (coordinates, file bytes) is borrowed straight from the wasm-bindgen argument
-/// buffers, so a command is built without copying; the engine only copies what it keeps.
+/// Bulk data (coordinates, file bytes) is borrowed from the caller, so a command is built
+/// without copying; the engine only copies what it keeps.
 #[derive(Debug)]
 pub enum Command<'a> {
     New(New<'a>),

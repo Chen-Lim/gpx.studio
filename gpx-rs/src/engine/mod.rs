@@ -195,7 +195,7 @@ impl<H: History> Engine<H> {
         self.coordinates_cache.waypoints(id)
     }
 
-    /// Single entry point for every action coming from the frontend. Says what it changed, or why
+    /// Single entry point for every action coming from a host. Says what it changed, or why
     /// it did nothing: an edit that fails or has nothing to do.
     pub fn execute(&mut self, action: Action) -> Result<Outcome, CommandError> {
         let selection_before = self.selection.clone();

@@ -48,13 +48,13 @@ jobs:
         run: cargo test --workspace --all-targets --locked
 
   msrv:
-    name: MSRV (1.88)
+    name: MSRV (1.89)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.88"
+          toolchain: "1.89"
       - uses: Swatinem/rust-cache@v2
       - name: Check with MSRV
         run: cargo check --workspace --all-targets --locked

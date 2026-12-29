@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::commands::edit::{
-    apply_clip, apply_convert, apply_crop, apply_loop_start, apply_metadata, apply_reverse,
-    apply_round_trip, apply_simplify, apply_style, apply_time,
+    DEFAULT_SMOOTH_WINDOW_M, apply_clip, apply_convert, apply_crop, apply_insert_anchor,
+    apply_loop_start, apply_metadata, apply_reverse, apply_round_trip, apply_simplify,
+    apply_smooth, apply_style, apply_time,
 };
 use crate::commands::elevation_cmd::apply_calibrate_elevation;
 use crate::commands::io::{
@@ -171,6 +172,19 @@ pub enum PipelineStep {
         #[serde(flatten)]
         selector: StepSelector,
     },
+    Smooth {
+        #[serde(default = "default_smooth_window")]
+        window: f64,
+        #[serde(flatten)]
+        selector: StepSelector,
+    },
+    #[serde(alias = "insert-anchor")]
+    InsertAnchor {
+        lat: f64,
+        lon: f64,
+        #[serde(flatten)]
+        selector: StepSelector,
+    },
     #[serde(alias = "waypoint-add")]
     WaypointAdd {
         lat: f64,
@@ -249,6 +263,10 @@ fn default_gps_accuracy() -> f64 {
     15.0
 }
 
+fn default_smooth_window() -> f64 {
+    DEFAULT_SMOOTH_WINDOW_M
+}
+
 impl PipelineStep {
     fn op_name(&self) -> &'static str {
         match self {
@@ -262,6 +280,8 @@ impl PipelineStep {
             PipelineStep::Time { .. } => "time",
             PipelineStep::Metadata { .. } => "metadata",
             PipelineStep::Style { .. } => "style",
+            PipelineStep::Smooth { .. } => "smooth",
+            PipelineStep::InsertAnchor { .. } => "insert_anchor",
             PipelineStep::WaypointAdd { .. } => "waypoint_add",
             PipelineStep::WaypointMove { .. } => "waypoint_move",
             PipelineStep::WaypointRemove { .. } => "waypoint_remove",
@@ -384,6 +404,14 @@ pub fn execute_pipeline_steps(
             } => {
                 apply_selector(engine, file_id, &selector.into())?;
                 apply_style(engine, color.as_deref(), *opacity, *width)?;
+            }
+            PipelineStep::Smooth { window, selector } => {
+                apply_selector(engine, file_id, &selector.into())?;
+                apply_smooth(engine, *window)?;
+            }
+            PipelineStep::InsertAnchor { lat, lon, selector } => {
+                apply_selector(engine, file_id, &selector.into())?;
+                apply_insert_anchor(engine, LatLon::new(*lat, *lon)?)?;
             }
             PipelineStep::WaypointAdd {
                 lat,

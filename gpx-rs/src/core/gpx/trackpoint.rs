@@ -4,6 +4,9 @@ use crate::LngLat;
 pub struct Trackpoint {
     pub coordinates: LngLat,
     pub ele: f64,
+    /// Whether `ele` is a real elevation. Missing or empty GPX `<ele>` is stored as `0.0` with
+    /// this flag false, so a real sea-level `0` stays distinguishable from a missing value.
+    pub has_ele: bool,
     pub time: Option<i64>,
     pub atemp: Option<i16>,
     pub hr: Option<u16>,

@@ -1,6 +1,7 @@
 //! Mutating GPX commands backed by `gpx-engine`:
 //! `simplify` (`reduce`), `clip` (`clean`), `crop`, `split`, `merge`, `extract`,
-//! `reverse`, `round-trip`, `loop-start`, `convert`, `time`, `metadata`, `style`, `export`.
+//! `reverse`, `round-trip`, `loop-start`, `convert`, `time`, `metadata`, `style`,
+//! `smooth`, `insert-anchor`, `export`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use crate::commands::io::{
     resolve_output_target, sanitize_stem, write_gpx_output,
 };
 use crate::output::{OutputMode, print_result};
-use crate::types::{BBox, CliError, CliResult};
+use crate::types::{BBox, CliError, CliResult, LatLon};
 
 // ---------------------------------------------------------------------------
 // simplify (alias: reduce)
@@ -1238,6 +1239,212 @@ pub fn run_export(args: ExportArgs, output: OutputMode) -> CliResult<()> {
             "atemp": options.atemp,
             "power": options.power,
             "osm": options.osm,
+        })),
+    };
+    emit_edit_summary(output, &target, &summary)
+}
+
+// ---------------------------------------------------------------------------
+// smooth
+// ---------------------------------------------------------------------------
+
+/// Default elevation smoothing window, matching the engine statistics window of 0.1 km.
+pub const DEFAULT_SMOOTH_WINDOW_M: f64 = 100.0;
+
+#[derive(Debug, Args)]
+pub struct SmoothArgs {
+    /// Input GPX file path (or `-` for stdin).
+    pub input: String,
+
+    #[command(flatten)]
+    pub selector: SelectorArgs,
+
+    #[command(flatten)]
+    pub out: OutputArgs,
+
+    /// Averaging window in meters along the track (engine statistics use 100 m).
+    #[arg(long, default_value_t = DEFAULT_SMOOTH_WINDOW_M)]
+    pub window: f64,
+}
+
+fn elevation_is_present(ele: f64, present: bool) -> bool {
+    present && ele.is_finite()
+}
+
+/// Window-average elevations inside each selected segment, keeping the segment endpoints.
+/// Points whose GPX had no `<ele>` are skipped and left unchanged. A real `0` m elevation is kept.
+pub fn smoothed_elevations(
+    ele: &[f64],
+    dist_km: &[f64],
+    segment_starts: &[u32],
+    window_m: f64,
+    present: &[bool],
+) -> CliResult<Vec<f64>> {
+    if !(window_m.is_finite() && window_m > 0.0) {
+        return Err(CliError::InvalidInput(format!(
+            "smooth --window must be positive and finite, got {window_m}"
+        )));
+    }
+    if ele.len() != dist_km.len() || ele.len() != present.len() {
+        return Err(CliError::General(
+            "elevation, distance, and presence buffers differ in length".to_owned(),
+        ));
+    }
+    if ele.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut bounds: Vec<usize> = if segment_starts.is_empty() {
+        vec![0]
+    } else {
+        segment_starts.iter().map(|&s| s as usize).collect()
+    };
+    if bounds[0] != 0 {
+        bounds.insert(0, 0);
+    }
+    bounds.push(ele.len());
+
+    let window_km = window_m / 1000.0;
+    let mut out = ele.to_vec();
+    for pair in bounds.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        if end <= start + 2 {
+            continue;
+        }
+        for i in (start + 1)..(end - 1) {
+            if !elevation_is_present(ele[i], present[i]) {
+                continue;
+            }
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            for (j, elevation) in ele.iter().enumerate().take(end).skip(start) {
+                if elevation_is_present(*elevation, present[j])
+                    && (dist_km[j] - dist_km[i]).abs() <= window_km
+                {
+                    sum += *elevation;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                out[i] = sum / count as f64;
+            }
+        }
+    }
+    for (value, present) in out.iter_mut().zip(present) {
+        if !present {
+            *value = f64::NAN;
+        }
+    }
+    Ok(out)
+}
+
+pub fn apply_smooth(engine: &mut GpxEngine, window_m: f64) -> CliResult<()> {
+    let ele = queries::ele(engine);
+    if ele.is_empty() {
+        return Err(CliError::InvalidInput(
+            "smooth: selection has no trackpoints".to_owned(),
+        ));
+    }
+    let present = queries::ele_present(engine);
+    let smoothed = smoothed_elevations(
+        ele,
+        queries::total_distance(engine),
+        queries::segment_starts(engine),
+        window_m,
+        present,
+    )?;
+    let outcome = gpx_cmd::elevation(engine, &smoothed);
+    check_outcome(&outcome, "smooth")
+}
+
+pub fn run_smooth(args: SmoothArgs, output: OutputMode) -> CliResult<()> {
+    let target = resolve_output_target(&args.input, &args.out)?;
+    let (mut engine, file_id) = load_single_file(&args.input)?;
+    let (pts_before, wpt_before) = file_counts(&engine, file_id);
+    apply_selector(&mut engine, file_id, &args.selector)?;
+    apply_smooth(&mut engine, args.window)?;
+    let (pts_after, wpt_after) = file_counts(&engine, file_id);
+    let bytes_written = write_gpx_output(&engine, file_id, ExportOptions::ALL, &target)?;
+    let summary = EditSummary {
+        operation: "smooth".to_owned(),
+        input: args.input,
+        output: target.display_string(),
+        bytes_written,
+        points_before: pts_before,
+        points_after: pts_after,
+        waypoints_before: wpt_before,
+        waypoints_after: wpt_after,
+        details: Some(serde_json::json!({
+            "window_m": args.window,
+        })),
+    };
+    emit_edit_summary(output, &target, &summary)
+}
+
+// ---------------------------------------------------------------------------
+// insert-anchor
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Args)]
+pub struct InsertAnchorArgs {
+    /// Input GPX file path (or `-` for stdin).
+    pub input: String,
+
+    #[command(flatten)]
+    pub selector: SelectorArgs,
+
+    #[command(flatten)]
+    pub out: OutputArgs,
+
+    /// Anchor coordinate as `lat,lon`.
+    #[arg(long)]
+    pub at: LatLon,
+}
+
+pub fn apply_insert_anchor(engine: &mut GpxEngine, at: LatLon) -> CliResult<()> {
+    if queries::lat(engine).is_empty() {
+        return Err(CliError::InvalidInput(
+            "insert-anchor: selection has no track segments".to_owned(),
+        ));
+    }
+    let rev = queries::routing_revision(engine);
+    let outcome = gpx_cmd::insert_anchor(engine, rev, at.lon, at.lat);
+    if outcome.has_error() {
+        let msg = serde_json::to_value(&outcome)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+            .unwrap_or_default();
+        // The engine also returns "nothing to do" when the snapped point is already an
+        // anchor. That is a successful no-op only after we know the selection has segments.
+        if msg.to_ascii_lowercase().contains("nothing to do") {
+            return Ok(());
+        }
+        return Err(CliError::InvalidInput(format!("insert-anchor: {msg}")));
+    }
+    Ok(())
+}
+
+pub fn run_insert_anchor(args: InsertAnchorArgs, output: OutputMode) -> CliResult<()> {
+    let target = resolve_output_target(&args.input, &args.out)?;
+    let (mut engine, file_id) = load_single_file(&args.input)?;
+    let (pts_before, wpt_before) = file_counts(&engine, file_id);
+    apply_selector(&mut engine, file_id, &args.selector)?;
+    apply_insert_anchor(&mut engine, args.at)?;
+    let (pts_after, wpt_after) = file_counts(&engine, file_id);
+    let bytes_written = write_gpx_output(&engine, file_id, ExportOptions::ALL, &target)?;
+    let summary = EditSummary {
+        operation: "insert-anchor".to_owned(),
+        input: args.input,
+        output: target.display_string(),
+        bytes_written,
+        points_before: pts_before,
+        points_after: pts_after,
+        waypoints_before: wpt_before,
+        waypoints_after: wpt_after,
+        details: Some(serde_json::json!({
+            "lat": args.at.lat,
+            "lon": args.at.lon,
         })),
     };
     emit_edit_summary(output, &target, &summary)

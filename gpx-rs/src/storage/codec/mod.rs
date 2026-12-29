@@ -11,6 +11,7 @@
 //! keep the golden bytes of the older versions in the tests.
 
 mod v1;
+mod v2;
 
 use std::rc::Rc;
 
@@ -24,7 +25,7 @@ use crate::{
 };
 
 /// The version that is written.
-pub const LATEST: u8 = 1;
+pub const LATEST: u8 = 2;
 
 /// Why a blob could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +169,7 @@ pub fn encode_file(file: &File) -> Vec<u8> {
 
 pub fn decode_file(bytes: &[u8]) -> Result<FileRecord, DecodeError> {
     match split(bytes)? {
-        (1, data) => Ok(parse::<v1::FileRecord1>(data)?.into()),
+        (1 | 2, data) => Ok(parse::<v1::FileRecord1>(data)?.into()),
         (version, _) => Err(DecodeError::UnknownVersion(version)),
     }
 }
@@ -176,7 +177,7 @@ pub fn decode_file(bytes: &[u8]) -> Result<FileRecord, DecodeError> {
 /// The bytes of a chunk of trackpoints. Its surfaces, highways and scales are written as names,
 /// the codes of `categories` being the ones of the engine that has the chunk.
 pub fn encode_trackpoints(chunk: &TrackpointChunk, categories: &TrackpointCategories) -> Vec<u8> {
-    encode(&v1::TrackpointChunk1::new(&chunk.trkpt, categories))
+    encode(&v2::TrackpointChunk2::new(&chunk.trkpt, categories))
 }
 
 /// A chunk of trackpoints from its bytes. The names it holds are added to `categories` if it does
@@ -188,6 +189,7 @@ pub fn decode_trackpoints(
 ) -> Result<TrackpointChunk, DecodeError> {
     let trkpt = match split(bytes)? {
         (1, data) => parse::<v1::TrackpointChunk1>(data)?.into_points(categories),
+        (2, data) => parse::<v2::TrackpointChunk2>(data)?.into_points(categories),
         (version, _) => return Err(DecodeError::UnknownVersion(version)),
     };
     Ok(TrackpointChunk {
@@ -208,7 +210,7 @@ pub fn encode_waypoints(chunk: &WaypointChunk) -> Vec<u8> {
 
 pub fn decode_waypoints(id: Uuid, bytes: &[u8]) -> Result<WaypointChunk, DecodeError> {
     let wpt = match split(bytes)? {
-        (1, data) => parse::<Vec<v1::Waypoint1>>(data)?
+        (1 | 2, data) => parse::<Vec<v1::Waypoint1>>(data)?
             .into_iter()
             .map(Waypoint::from)
             .collect(),
@@ -226,7 +228,7 @@ pub fn encode_order(order: &[FileId]) -> Vec<u8> {
 
 pub fn decode_order(bytes: &[u8]) -> Result<Vec<FileId>, DecodeError> {
     match split(bytes)? {
-        (1, data) => Ok(parse::<Vec<Uuid>>(data)?.into_iter().map(FileId).collect()),
+        (1 | 2, data) => Ok(parse::<Vec<Uuid>>(data)?.into_iter().map(FileId).collect()),
         (version, _) => Err(DecodeError::UnknownVersion(version)),
     }
 }
@@ -258,6 +260,7 @@ mod tests {
                 lat: 50.0 + f,
             },
             ele: 100.5 + f,
+            has_ele: true,
             time: Some(1_700_000_000_000 + i64::from(n)),
             atemp: Some(-3),
             hr: Some(140 + u16::from(n)),
@@ -690,21 +693,92 @@ mod tests {
         "010210000000000000000000000000000000091000000000000000000000000000000008";
 
     #[test]
-    fn test_version_1_is_still_written_as_it_was() {
+    fn test_version_1_payloads_are_unchanged_when_written_as_version_1() {
+        // Version 1 is frozen. New blobs use version 2, but the version 1 payload bytes stay the
+        // ones of the golden fixtures after the version byte.
         let file = sample();
-        assert_eq!(hex(&encode_file(&file)), FILE_V1);
+        let mut file_bytes = encode_file(&file);
+        file_bytes[0] = 1;
+        assert_eq!(hex(&file_bytes), FILE_V1);
+        let mut waypoint_bytes = encode_waypoints(&file.wpt.chunks()[0]);
+        waypoint_bytes[0] = 1;
+        assert_eq!(hex(&waypoint_bytes), WAYPOINTS_V1);
+        let mut order_bytes = encode_order(&[FileId(id(9)), FileId(id(8))]);
+        order_bytes[0] = 1;
+        assert_eq!(hex(&order_bytes), ORDER_V1);
+        let mut trackpoint_bytes = encode(&v1::TrackpointChunk1::new(
+            &file.trk[0].trkseg[0].chunks()[0].trkpt,
+            &categories(),
+        ));
+        trackpoint_bytes[0] = 1;
+        assert_eq!(hex(&trackpoint_bytes), TRACKPOINTS_V1);
+    }
+
+    #[test]
+    fn test_missing_elevation_survives_a_storage_round_trip() {
+        let chunk = TrackpointChunk {
+            id: TrackpointChunkId(id(4)),
+            trkpt: vec![
+                Trackpoint {
+                    coordinates: LngLat {
+                        lng: 4.4,
+                        lat: 50.79,
+                    },
+                    ele: 120.0,
+                    has_ele: true,
+                    ..Default::default()
+                },
+                Trackpoint {
+                    coordinates: LngLat {
+                        lng: 4.41,
+                        lat: 50.8,
+                    },
+                    ele: 0.0,
+                    has_ele: false,
+                    ..Default::default()
+                },
+                Trackpoint {
+                    coordinates: LngLat {
+                        lng: 4.42,
+                        lat: 50.81,
+                    },
+                    ele: 0.0,
+                    has_ele: true,
+                    ..Default::default()
+                },
+            ],
+        };
+        let decoded = decode_trackpoints(
+            chunk.id.0,
+            &encode_trackpoints(&chunk, &TrackpointCategories::default()),
+            &mut TrackpointCategories::default(),
+        )
+        .unwrap();
         assert_eq!(
-            hex(&encode_trackpoints(
-                &file.trk[0].trkseg[0].chunks()[0],
-                &categories()
-            )),
-            TRACKPOINTS_V1
+            decoded
+                .trkpt
+                .iter()
+                .map(|point| (point.ele, point.has_ele))
+                .collect::<Vec<_>>(),
+            vec![(120.0, true), (0.0, false), (0.0, true)]
         );
-        assert_eq!(hex(&encode_waypoints(&file.wpt.chunks()[0])), WAYPOINTS_V1);
-        assert_eq!(
-            hex(&encode_order(&[FileId(id(9)), FileId(id(8))])),
-            ORDER_V1
-        );
+
+        let mut file = File::default();
+        let mut segment = TrackSegment::default();
+        segment.push(decoded);
+        file.trk.push(crate::Track {
+            trkseg: vec![segment],
+            ..Default::default()
+        });
+        let written = String::from_utf8(crate::write(
+            &file,
+            &TrackpointCategories::default(),
+            crate::ExportOptions::ALL,
+        ))
+        .unwrap();
+        assert!(written.contains("<ele>120</ele>"));
+        assert!(written.contains("<ele>0</ele>"));
+        assert_eq!(written.matches("<ele>").count(), 2);
     }
 
     #[test]

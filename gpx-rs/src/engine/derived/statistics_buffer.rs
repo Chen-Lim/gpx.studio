@@ -32,6 +32,8 @@ pub struct StatisticsBuffer {
     pub lng: Vec<f64>,
     pub lat: Vec<f64>,
     pub ele: Vec<f64>,
+    /// Whether each selected trackpoint has a real elevation.
+    pub ele_present: Vec<bool>,
     /// Timestamps, in milliseconds since the epoch.
     pub time: Option<Vec<i64>>,
     pub hr: Option<Vec<f64>>,
@@ -177,6 +179,7 @@ impl StatisticsBuffer {
         self.lng.clear();
         self.lat.clear();
         self.ele.clear();
+        self.ele_present.clear();
         self.time = None;
         self.hr = None;
         self.cad = None;
@@ -223,6 +226,7 @@ impl StatisticsBuffer {
                 self.lng.push(trkpt.coordinates.lng);
                 self.lat.push(trkpt.coordinates.lat);
                 self.ele.push(trkpt.ele);
+                self.ele_present.push(trkpt.has_ele);
                 push_optional(&mut self.time, index, trkpt.time, NO_TIME);
                 push_optional(&mut self.hr, index, trkpt.hr.map(f64::from), f64::NAN);
                 push_optional(&mut self.cad, index, trkpt.cad.map(f64::from), f64::NAN);

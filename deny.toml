@@ -7,7 +7,6 @@ all-features = true
 [advisories]
 yanked = "warn"
 ignore = [
-    { id = "RUSTSEC-2026-0459", reason = "rusqlite 0.41+ (libsqlite3-sys 0.39+) requires Rust 1.89, above workspace MSRV 1.88; gpx-cli only opens local user-owned DEM tile caches (<region>/dem.sqlite) without WAL mode" },
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice (no CVE and no drop-in upgrade; gpx-engine public API uses chrono timestamps)" },
 ]
 

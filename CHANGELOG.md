@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to this repository are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- `rust-toolchain.toml` pinning Rust 1.89 with `rustfmt` and `clippy`.
+- `CONTRIBUTING.md`, `CHANGELOG.md`, and `SECURITY.md`.
+- `gpx-cli smooth` writes back the engine's windowed elevation smoothing.
+- `gpx-cli insert-anchor` exposes `gpx-engine`'s `insert_anchor` command.
+
+### Changed
+
+- Workspace MSRV raised from 1.88 to 1.89 so `rusqlite` 0.44 (bundled SQLite 3.54+) can be used.
+- `rusqlite` upgraded from 0.32.1 to 0.44.0, which clears `RUSTSEC-2026-0459`.
+- Engine comments and `.vscode` settings no longer describe the removed web / wasm / Tauri editor.
+- README states that an older default toolchain cannot build edition 2024, and that this workspace currently needs Rust 1.89.
+
+### Security
+
+- Removed the `deny.toml` ignore for `RUSTSEC-2026-0459` after the `rusqlite` upgrade.
+
+## [0.1.0] - unreleased
+
+Initial CLI workspace extracted from the former gpx.studio web editor: `gpx-engine` plus `gpx-cli` 0.1.0. No version tag has been published yet.

@@ -1,6 +1,6 @@
 use crate::{Command, FileId, SelectMode, Selection};
 
-/// Everything the frontend can ask the engine to do.
+/// Everything a host can ask the engine to do.
 ///
 /// Only [`Action::Edit`] changes the files (and records an undo step); the others act on the
 /// history, on the selection or on the file order.
