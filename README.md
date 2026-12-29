@@ -23,6 +23,8 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
   - Manage named offline packs (`manifest.json`, `dem.sqlite`, `roads.bin`) via Overpass/DEM tile download or local `.osm.pbf` import, with manual ETag/Last-Modified updates.
 - **Stateless In-Memory Pipelines (`pipeline`)**:
   - Chain `match`, `calibrate_elevation`, `simplify`, `smooth`, `clip`, `insert_anchor`, `time`, `metadata`, `waypoint_add`, `export`, etc. in one pass without intermediate files.
+- **Directory Batch Processing (`batch`)**:
+  - Repeat one single-file command or one pipeline spec across every top-level GPX in `--in-dir`, writing original file names into `--out-dir`.
 
 ## Install & Build
 
@@ -172,6 +174,19 @@ gpx-cli export track.gpx --output-format geojson --no-hr -o -
 
 `--output-format geojson` cannot be combined with `--in-place`. A `.geojson` output path without `--output-format` still writes GPX.
 
+### Directory Batch Processing
+
+```bash
+gpx-cli batch --in-dir ./week --out-dir ./week-out -- simplify --tolerance 10
+gpx-cli batch --in-dir ./week --out-dir ./out -- export --output-format geojson --no-hr
+gpx-cli batch --in-dir ./week --out-dir ./out -- pipeline --spec clean.json
+gpx-cli batch --in-dir ./week --out-dir ./out -- info
+```
+
+`--in-dir` and `--out-dir` are required. Put the inner command after `--`. Batch injects each file path and writes `--out-dir/<original-name>`. GeoJSON runs write `<stem>.geojson`; `info` / `stats` write `<stem>.info.json` / `<stem>.stats.json`.
+
+Only the top level of `--in-dir` is scanned, and only `.gpx` files (extension case-insensitive) are processed. Inner commands must not pass an input path, `-o`/`--output`, `--in-place`, or pipeline `-i`. `merge`, `split`, `extract`, `route`, `region`, `config`, `elevation sample`, and nested `batch` are rejected. A file failure is recorded and the rest of the directory still runs; any failure makes the process exit `1`. An empty GPX directory exits `2`.
+
 ## Command Reference
 
 | Command | Aliases | Description |
@@ -201,6 +216,7 @@ gpx-cli export track.gpx --output-format geojson --no-hr -o -
 | `insert-anchor` | | Insert or mark a routing anchor at `--at lat,lon` |
 | `export` | | Export GPX (default) or GeoJSON (`--output-format geojson`) with selective stripping (`--no-time`, `--no-hr`, `--no-cad`, `--no-atemp`, `--no-power`, `--no-osm`) |
 | `pipeline` | | Run a JSON multi-step pipeline in memory |
+| `batch` | | Repeat one single-file command or pipeline across top-level GPX files in `--in-dir` |
 | `config show\|init\|path` | | Show, initialize, or locate configuration and data directories |
 
 ## Offline Region Packs & Data Modes

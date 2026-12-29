@@ -11,6 +11,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - `gpx-cli smooth` writes back the engine's windowed elevation smoothing.
 - `gpx-cli insert-anchor` exposes `gpx-engine`'s `insert_anchor` command.
 - `gpx-cli export --output-format geojson` writes a GeoJSON FeatureCollection with distance, elevation, RFC3339 time, sensors, and OSM tags. GPX remains the default export format. Pipeline `export` steps accept `"format": "geojson"`.
+- `gpx-cli batch --in-dir <dir> --out-dir <dir> -- <command>` repeats one single-file command or pipeline across top-level GPX files, keeps original output names, continues after a file failure, and exits `1` if any file failed.
 
 ### Changed
 

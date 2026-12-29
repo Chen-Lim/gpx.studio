@@ -997,3 +997,156 @@ fn test_e2e_export_geojson_properties_and_default_gpx() {
         .assert()
         .failure();
 }
+
+/// Directory batch keeps original names, continues after a bad file, and supports pipeline/GeoJSON.
+#[test]
+fn test_e2e_batch_directory_simplify_failure_pipeline_and_geojson() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("week");
+    let out_dir = dir.path().join("out");
+    fs::create_dir(&in_dir).unwrap();
+    fs::copy(fixture_path("simple.gpx"), in_dir.join("monday.gpx")).unwrap();
+    fs::copy(fixture_path("with_hr.gpx"), in_dir.join("tuesday.gpx")).unwrap();
+    fs::create_dir(in_dir.join("nested")).unwrap();
+    fs::copy(
+        fixture_path("simple.gpx"),
+        in_dir.join("nested").join("skip.gpx"),
+    )
+    .unwrap();
+
+    let simplify_out = gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            in_dir.to_str().unwrap(),
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--",
+            "simplify",
+            "--max-points",
+            "12",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let simplify_json: Value = serde_json::from_slice(&simplify_out).unwrap();
+    assert_eq!(simplify_json["ok"], true);
+    assert_eq!(simplify_json["data"]["ok"], 2);
+    assert_eq!(simplify_json["data"]["failed"], 0);
+    assert!(out_dir.join("monday.gpx").exists());
+    assert!(out_dir.join("tuesday.gpx").exists());
+    assert!(!out_dir.join("skip.gpx").exists());
+
+    let mixed_in = dir.path().join("mixed");
+    let mixed_out = dir.path().join("mixed-out");
+    fs::create_dir(&mixed_in).unwrap();
+    fs::copy(fixture_path("simple.gpx"), mixed_in.join("good.gpx")).unwrap();
+    fs::write(mixed_in.join("bad.gpx"), b"\xff\xfe\x00\x00").unwrap();
+    let mixed_res = gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            mixed_in.to_str().unwrap(),
+            "--out-dir",
+            mixed_out.to_str().unwrap(),
+            "--",
+            "reverse",
+        ])
+        .assert()
+        .code(exit_code::GENERAL)
+        .get_output()
+        .stdout
+        .clone();
+    let mixed_json: Value = serde_json::from_slice(&mixed_res).unwrap();
+    assert_eq!(mixed_json["data"]["ok"], 1);
+    assert_eq!(mixed_json["data"]["failed"], 1);
+    assert!(mixed_out.join("good.gpx").exists());
+    assert!(!mixed_out.join("bad.gpx").exists());
+    assert_eq!(mixed_json["data"]["failures"][0]["code"], "invalid_input");
+
+    let pipe_out = dir.path().join("pipe-out");
+    let spec_path = dir.path().join("clean.json");
+    let spec_text = serde_json::to_string_pretty(&serde_json::json!({
+        "input": "unused-input.gpx",
+        "output": "unused-output.gpx",
+        "steps": [
+            { "op": "simplify", "max_points": 10 },
+            { "op": "metadata", "name": "Batched" }
+        ]
+    }))
+    .unwrap();
+    fs::write(&spec_path, &spec_text).unwrap();
+    gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            in_dir.to_str().unwrap(),
+            "--out-dir",
+            pipe_out.to_str().unwrap(),
+            "--",
+            "pipeline",
+            "--spec",
+            spec_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&spec_path).unwrap(), spec_text);
+    let piped = fs::read_to_string(pipe_out.join("monday.gpx")).unwrap();
+    assert!(piped.contains("<name>Batched</name>"));
+    assert!(pipe_out.join("tuesday.gpx").exists());
+
+    let geo_out = dir.path().join("geo-out");
+    gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            in_dir.to_str().unwrap(),
+            "--out-dir",
+            geo_out.to_str().unwrap(),
+            "--",
+            "export",
+            "--output-format",
+            "geojson",
+            "--no-hr",
+        ])
+        .assert()
+        .success();
+    let geojson: Value =
+        serde_json::from_slice(&fs::read(geo_out.join("tuesday.geojson")).unwrap()).unwrap();
+    assert_eq!(geojson["type"], "FeatureCollection");
+    assert!(geojson["features"][0]["properties"].get("hr").is_none());
+    assert!(!geo_out.join("tuesday.gpx").exists());
+}
+
+/// Hyphen-leading `--in-dir` / `--out-dir` must still be parsed as paths.
+#[test]
+fn test_e2e_batch_hyphen_leading_in_and_out_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("-week");
+    fs::create_dir(&in_dir).unwrap();
+    fs::copy(fixture_path("simple.gpx"), in_dir.join("ride.gpx")).unwrap();
+
+    gpx_cli_cmd()
+        .current_dir(dir.path())
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            "-week",
+            "--out-dir",
+            "-out",
+            "--",
+            "simplify",
+            "--max-points",
+            "12",
+        ])
+        .assert()
+        .success();
+    assert!(dir.path().join("-out").join("ride.gpx").exists());
+}

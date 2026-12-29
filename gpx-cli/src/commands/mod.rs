@@ -1,5 +1,6 @@
 //! CLI subcommand definitions and dispatch for `gpx-cli`.
 
+pub mod batch;
 pub mod config_cmd;
 pub mod edit;
 pub mod elevation_cmd;
@@ -96,6 +97,9 @@ pub enum Commands {
 
     /// Execute a multi-step JSON processing pipeline in memory.
     Pipeline(pipeline::PipelineArgs),
+
+    /// Repeat one single-file command across every top-level GPX in `--in-dir`.
+    Batch(batch::BatchArgs),
 }
 
 pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult<()> {
@@ -125,6 +129,7 @@ pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult
         Commands::Export(args) => edit::run_export(args, output),
         Commands::Config(args) => config_cmd::run_config(args, config, output),
         Commands::Pipeline(args) => pipeline::run_pipeline(args, config, output),
+        Commands::Batch(args) => batch::run_batch(args, config, output),
     }
 }
 
@@ -1042,6 +1047,28 @@ mod tests {
             TestCli::try_parse_from(["gpx-cli", "export", "in.gpx", "--format", "geojson"])
                 .is_err()
         );
+
+        let parsed_batch = TestCli::try_parse_from([
+            "gpx-cli",
+            "batch",
+            "--in-dir",
+            "week",
+            "--out-dir",
+            "out",
+            "--",
+            "simplify",
+            "--tolerance",
+            "10",
+        ])
+        .unwrap();
+        match parsed_batch.command {
+            Commands::Batch(args) => {
+                assert_eq!(args.in_dir, PathBuf::from("week"));
+                assert_eq!(args.out_dir, PathBuf::from("out"));
+                assert_eq!(args.command, vec!["simplify", "--tolerance", "10"]);
+            }
+            other => panic!("expected batch, got {other:?}"),
+        }
     }
 
     #[test]

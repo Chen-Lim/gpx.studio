@@ -546,13 +546,39 @@ fn read_spec_string(spec_path: &str) -> CliResult<String> {
     }
 }
 
-pub fn run_pipeline(args: PipelineArgs, config: &Config, output: OutputMode) -> CliResult<()> {
-    let raw = read_spec_string(&args.spec)?;
-    let spec: PipelineSpec = serde_json::from_str(&raw)
-        .map_err(|e| CliError::InvalidInput(format!("invalid pipeline JSON spec: {e}")))?;
+/// Loads a pipeline spec from a file path or stdin (`-`).
+pub fn load_pipeline_spec(spec_path: &str) -> CliResult<PipelineSpec> {
+    let raw = read_spec_string(spec_path)?;
+    serde_json::from_str(&raw)
+        .map_err(|e| CliError::InvalidInput(format!("invalid pipeline JSON spec: {e}")))
+}
 
-    let input_path = args.input.unwrap_or(spec.input);
-    let output_spec = args.out.or(spec.output);
+/// Last `export` step wins; a spec with no export step writes GPX.
+pub fn pipeline_output_format(spec: &PipelineSpec) -> OutputFormat {
+    let mut output_format = OutputFormat::Gpx;
+    for step in &spec.steps {
+        if let PipelineStep::Export { format, .. } = step {
+            output_format = *format;
+        }
+    }
+    output_format
+}
+
+pub fn run_pipeline(args: PipelineArgs, config: &Config, output: OutputMode) -> CliResult<()> {
+    let spec = load_pipeline_spec(&args.spec)?;
+    let input_path = args.input.unwrap_or_else(|| spec.input.clone());
+    let output_spec = args.out.or_else(|| spec.output.clone());
+    run_pipeline_spec(&spec, input_path, output_spec, config, output)
+}
+
+/// Runs a loaded pipeline spec, overriding `input` / `output` without rewriting the spec file.
+pub fn run_pipeline_spec(
+    spec: &PipelineSpec,
+    input_path: String,
+    output_spec: Option<String>,
+    config: &Config,
+    output: OutputMode,
+) -> CliResult<()> {
     let target = match output_spec.as_deref() {
         None | Some("-") => OutputTarget::Stdout,
         Some(p) => OutputTarget::File(p.into()),

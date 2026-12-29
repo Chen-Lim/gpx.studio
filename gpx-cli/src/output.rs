@@ -1,11 +1,39 @@
 //! Output formatting layer: structured JSON envelopes for AI Agents and readable text for humans.
 
+use std::cell::Cell;
 use std::io::{self, IsTerminal, Write};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{CliError, CliResult};
+
+thread_local! {
+    static SUPPRESS_COMMAND_RESULTS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Restores the previous command-result printing state when dropped.
+pub struct SuppressCommandResults {
+    previous: bool,
+}
+
+impl Drop for SuppressCommandResults {
+    fn drop(&mut self) {
+        SUPPRESS_COMMAND_RESULTS.with(|flag| flag.set(self.previous));
+    }
+}
+
+/// Suppresses [`print_result`] on this thread until the guard is dropped.
+///
+/// Batch uses this so inner per-file summaries do not mix with the batch report.
+pub fn suppress_command_results() -> SuppressCommandResults {
+    let previous = SUPPRESS_COMMAND_RESULTS.with(|flag| flag.replace(true));
+    SuppressCommandResults { previous }
+}
+
+fn command_results_suppressed() -> bool {
+    SUPPRESS_COMMAND_RESULTS.with(Cell::get)
+}
 
 /// Output mode controlling whether `gpx-cli` emits structured JSON or human-readable text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize, Deserialize)]
@@ -54,6 +82,9 @@ pub fn print_result<T: Serialize>(
     data: &T,
     human_text: impl FnOnce() -> String,
 ) -> CliResult<()> {
+    if command_results_suppressed() {
+        return Ok(());
+    }
     let mut out = io::stdout().lock();
     if mode.is_json() {
         let envelope = SuccessEnvelope { ok: true, data };
