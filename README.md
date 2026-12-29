@@ -8,7 +8,7 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
 
 ## Features
 
-- **Full `gpx-engine` GPX 1.1 toolkit**: inspect, compute elevation/slope/sensor/OSM statistics, simplify (`reduce`), clip (`clean`), crop, split, merge, extract, reverse, round-trip, loop-start, convert tracks/routes, shift/synthesize timestamps, manage waypoints, edit metadata/styles, smooth elevation, insert routing anchors, and selectively strip extensions.
+- **Full `gpx-engine` GPX 1.1 toolkit**: inspect, compute elevation/slope/sensor/OSM statistics, simplify (`reduce`), clip (`clean`), crop, split, merge, extract, reverse, round-trip, loop-start, convert tracks/routes, shift/synthesize timestamps, manage waypoints, edit metadata/styles, smooth elevation, insert routing anchors, selectively strip extensions, and export GeoJSON with track properties.
 - **Dual-mode Routing (`route`)**:
   - **Offline**: Pure-Rust A* router on compact binary `RoadGraph` packs (`roads.bin`) with 8 activity profiles (`foot`, `bike`, `racing-bike`, `gravel-bike`, `mountain-bike`, `motorcycle`, `water`, `railway`).
   - **Online**: GraphHopper (`foot`, `bike`, `racing-bike`, `gravel-bike`, `mountain-bike`, `motorcycle`) and BRouter (`water`, `railway`), matching `gpx.studio` defaults.
@@ -156,6 +156,22 @@ cat <<'EOF' | gpx-cli --json pipeline --spec -
 EOF
 ```
 
+### GeoJSON Export
+
+```bash
+# GPX remains the default export format
+gpx-cli export track.gpx -o track.gpx
+
+# Write GeoJSON with distance, elevation, time, sensors, and OSM tags
+gpx-cli export track.gpx --output-format geojson -o track.geojson
+gpx-cli export track.gpx --output-format geojson --no-hr -o -
+
+# Pipeline export can declare the same format
+# { "op": "export", "format": "geojson", "time": true, "hr": true }
+```
+
+`--output-format geojson` cannot be combined with `--in-place`. A `.geojson` output path without `--output-format` still writes GPX.
+
 ## Command Reference
 
 | Command | Aliases | Description |
@@ -183,7 +199,7 @@ EOF
 | `style` | | Set display `--color`, `--opacity`, `--width` |
 | `smooth` | | Write back window-smoothed elevations (`--window` meters, default 100) |
 | `insert-anchor` | | Insert or mark a routing anchor at `--at lat,lon` |
-| `export` | | Export GPX with selective stripping (`--no-time`, `--no-hr`, `--no-cad`, `--no-atemp`, `--no-power`, `--no-osm`) |
+| `export` | | Export GPX (default) or GeoJSON (`--output-format geojson`) with selective stripping (`--no-time`, `--no-hr`, `--no-cad`, `--no-atemp`, `--no-power`, `--no-osm`) |
 | `pipeline` | | Run a JSON multi-step pipeline in memory |
 | `config show\|init\|path` | | Show, initialize, or locate configuration and data directories |
 
@@ -229,7 +245,7 @@ Generate a default config with `gpx-cli config init`. Supported environment over
 ## Output Format & Semantic Exit Codes
 
 - `--format auto|json|text` (global; default `auto` emits JSON when stdout is not a TTY and human text on a TTY; `--json` is shorthand for `--format json`).
-- When a mutating command writes GPX to stdout (`-o -` or omitted `-o`), stdout contains **pure GPX XML** so commands can be piped cleanly.
+- When a mutating command writes GPX to stdout (`-o -` or omitted `-o`), stdout contains **pure GPX XML** so commands can be piped cleanly. `export --output-format geojson` writes **pure GeoJSON** to stdout the same way.
 - JSON envelopes:
   - Success (stdout): `{ "ok": true, "data": { ... } }`
   - Error (stderr): `{ "ok": false, "error": { "code": "...", "message": "...", "exit_code": N } }`

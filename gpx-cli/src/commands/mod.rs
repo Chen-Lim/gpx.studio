@@ -88,7 +88,7 @@ pub enum Commands {
     #[command(name = "insert-anchor", alias = "insert_anchor")]
     InsertAnchor(edit::InsertAnchorArgs),
 
-    /// Export GPX with selective extension stripping (`--no-time`, `--no-hr`, etc.).
+    /// Export GPX (default) or GeoJSON with selective extension stripping (`--no-time`, `--no-hr`, etc.).
     Export(edit::ExportArgs),
 
     /// Show, initialize, or locate `gpx-cli` configuration.
@@ -712,6 +712,7 @@ mod tests {
                     out: Some(export_path.display().to_string()),
                     in_place: false,
                 },
+                output_format: edit::OutputFormat::Gpx,
                 no_time: true,
                 no_hr: true,
                 no_cad: false,
@@ -726,6 +727,77 @@ mod tests {
         let ex_info = build_info(&ex, idx).unwrap();
         assert!(!ex_info.extensions.hr);
         assert!(!ex_info.extensions.time);
+
+        let geojson_path = dir.path().join("track.geojson");
+        edit::run_export(
+            ExportArgs {
+                input: fixture("with_hr.gpx"),
+                out: OutputArgs {
+                    out: Some(geojson_path.display().to_string()),
+                    in_place: false,
+                },
+                output_format: edit::OutputFormat::Geojson,
+                no_time: false,
+                no_hr: true,
+                no_cad: false,
+                no_atemp: false,
+                no_power: false,
+                no_osm: false,
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+        let geojson: serde_json::Value =
+            serde_json::from_slice(&fs::read(&geojson_path).unwrap()).unwrap();
+        assert_eq!(geojson["type"], "FeatureCollection");
+        assert!(geojson["features"][0]["properties"].get("hr").is_none());
+
+        let inplace_err = edit::run_export(
+            ExportArgs {
+                input: fixture("with_hr.gpx"),
+                out: OutputArgs {
+                    out: None,
+                    in_place: true,
+                },
+                output_format: edit::OutputFormat::Geojson,
+                no_time: false,
+                no_hr: false,
+                no_cad: false,
+                no_atemp: false,
+                no_power: false,
+                no_osm: false,
+            },
+            OutputMode::Json,
+        )
+        .unwrap_err();
+        assert!(
+            inplace_err.to_string().contains("--in-place"),
+            "unexpected error: {inplace_err}"
+        );
+
+        // A `.geojson` output path without `--output-format` still writes GPX.
+        let guessed = dir.path().join("still.geojson");
+        edit::run_export(
+            ExportArgs {
+                input: fixture("simple.gpx"),
+                out: OutputArgs {
+                    out: Some(guessed.display().to_string()),
+                    in_place: false,
+                },
+                output_format: edit::OutputFormat::Gpx,
+                no_time: false,
+                no_hr: false,
+                no_cad: false,
+                no_atemp: false,
+                no_power: false,
+                no_osm: false,
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+        let guessed_text = fs::read_to_string(&guessed).unwrap();
+        assert!(guessed_text.contains("<gpx"));
+        assert!(!guessed_text.contains("FeatureCollection"));
     }
 
     #[test]
@@ -804,11 +876,56 @@ mod tests {
             ]
         }))
         .unwrap();
-        let (_, reports) =
+        let (_, format, reports) =
             execute_pipeline_steps(&mut eng, eid, &raw_spec.steps, &Config::default()).unwrap();
+        assert_eq!(format, edit::OutputFormat::Gpx);
         assert_eq!(reports.len(), 2);
         assert_eq!(reports[0].points_after, 6);
         assert_eq!(reports[1].points_after, 11);
+
+        let geo_out = dir.path().join("pipe_out.geojson");
+        let geo_spec_path = dir.path().join("pipe_geo.json");
+        let geo_spec = serde_json::json!({
+            "input": fixture("with_hr.gpx"),
+            "output": geo_out.display().to_string(),
+            "steps": [
+                { "op": "export", "format": "geojson", "hr": false }
+            ]
+        });
+        fs::write(
+            &geo_spec_path,
+            serde_json::to_string_pretty(&geo_spec).unwrap(),
+        )
+        .unwrap();
+        pipeline::run_pipeline(
+            PipelineArgs {
+                spec: geo_spec_path.display().to_string(),
+                input: None,
+                out: None,
+            },
+            &Config::default(),
+            OutputMode::Json,
+        )
+        .unwrap();
+        let geojson: serde_json::Value =
+            serde_json::from_slice(&fs::read(&geo_out).unwrap()).unwrap();
+        assert_eq!(geojson["type"], "FeatureCollection");
+        assert!(geojson["features"][0]["properties"].get("hr").is_none());
+
+        let default_spec: PipelineSpec = serde_json::from_value(serde_json::json!({
+            "input": "unused",
+            "steps": [{ "op": "export", "hr": false }]
+        }))
+        .unwrap();
+        let (mut default_engine, default_id) = load_single_file(&fixture("simple.gpx")).unwrap();
+        let (_, default_format, _) = execute_pipeline_steps(
+            &mut default_engine,
+            default_id,
+            &default_spec.steps,
+            &Config::default(),
+        )
+        .unwrap();
+        assert_eq!(default_format, edit::OutputFormat::Gpx);
     }
 
     #[test]
@@ -889,6 +1006,42 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(parsed_anchor.command, Commands::InsertAnchor(_)));
+
+        let parsed_export_default =
+            TestCli::try_parse_from(["gpx-cli", "export", "in.gpx", "-o", "out.gpx"]).unwrap();
+        match parsed_export_default.command {
+            Commands::Export(args) => {
+                assert_eq!(args.output_format, edit::OutputFormat::Gpx);
+            }
+            other => panic!("expected export, got {other:?}"),
+        }
+
+        let parsed_export_geojson = TestCli::try_parse_from([
+            "gpx-cli",
+            "--format",
+            "json",
+            "export",
+            "in.gpx",
+            "--output-format",
+            "geojson",
+            "--no-hr",
+            "-o",
+            "-",
+        ])
+        .unwrap();
+        match parsed_export_geojson.command {
+            Commands::Export(args) => {
+                assert_eq!(args.output_format, edit::OutputFormat::Geojson);
+                assert!(args.no_hr);
+            }
+            other => panic!("expected export, got {other:?}"),
+        }
+
+        // Subcommands must not declare `--format`; that flag is the global JSON/text envelope.
+        assert!(
+            TestCli::try_parse_from(["gpx-cli", "export", "in.gpx", "--format", "geojson"])
+                .is_err()
+        );
     }
 
     #[test]

@@ -10,14 +10,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::commands::edit::{
-    DEFAULT_SMOOTH_WINDOW_M, apply_clip, apply_convert, apply_crop, apply_insert_anchor,
-    apply_loop_start, apply_metadata, apply_reverse, apply_round_trip, apply_simplify,
-    apply_smooth, apply_style, apply_time,
+    DEFAULT_SMOOTH_WINDOW_M, OutputFormat, apply_clip, apply_convert, apply_crop,
+    apply_insert_anchor, apply_loop_start, apply_metadata, apply_reverse, apply_round_trip,
+    apply_simplify, apply_smooth, apply_style, apply_time, write_export_output,
 };
 use crate::commands::elevation_cmd::apply_calibrate_elevation;
 use crate::commands::io::{
     GpxEngine, OutputTarget, SelectorArgs, apply_selector, check_outcome, file_counts,
-    load_single_file, write_gpx_output,
+    load_single_file,
 };
 use crate::commands::match_cmd::apply_match_on_engine;
 use crate::commands::waypoint::resolve_waypoint_id;
@@ -240,6 +240,8 @@ pub enum PipelineStep {
         selector: StepSelector,
     },
     Export {
+        #[serde(default)]
+        format: OutputFormat,
         #[serde(default = "default_true")]
         time: bool,
         #[serde(default = "default_true")]
@@ -313,14 +315,18 @@ pub struct PipelineSummary {
     pub steps: Vec<StepReport>,
 }
 
-/// Executes all pipeline steps in memory on a single `GpxEngine` and returns `(export_options, reports)`.
+/// Executes all pipeline steps in memory on a single `GpxEngine`.
+///
+/// Returns `(export_options, output_format, reports)`. The last `export` step wins; missing
+/// `format` stays GPX.
 pub fn execute_pipeline_steps(
     engine: &mut GpxEngine,
     file_id: Uuid,
     steps: &[PipelineStep],
     config: &Config,
-) -> CliResult<(ExportOptions, Vec<StepReport>)> {
+) -> CliResult<(ExportOptions, OutputFormat, Vec<StepReport>)> {
     let mut export_options = ExportOptions::ALL;
+    let mut output_format = OutputFormat::Gpx;
     let mut reports = Vec::with_capacity(steps.len());
 
     for (idx, step) in steps.iter().enumerate() {
@@ -494,6 +500,7 @@ pub fn execute_pipeline_steps(
                 )?;
             }
             PipelineStep::Export {
+                format,
                 time,
                 hr,
                 cad,
@@ -501,6 +508,7 @@ pub fn execute_pipeline_steps(
                 power,
                 osm,
             } => {
+                output_format = *format;
                 export_options = ExportOptions {
                     time: *time,
                     hr: *hr,
@@ -521,7 +529,7 @@ pub fn execute_pipeline_steps(
         });
     }
 
-    Ok((export_options, reports))
+    Ok((export_options, output_format, reports))
 }
 
 fn read_spec_string(spec_path: &str) -> CliResult<String> {
@@ -552,10 +560,11 @@ pub fn run_pipeline(args: PipelineArgs, config: &Config, output: OutputMode) -> 
 
     let (mut engine, file_id) = load_single_file(&input_path)?;
     let (pts_before, wpt_before) = file_counts(&engine, file_id);
-    let (export_options, reports) =
+    let (export_options, output_format, reports) =
         execute_pipeline_steps(&mut engine, file_id, &spec.steps, config)?;
     let (pts_after, wpt_after) = file_counts(&engine, file_id);
-    let bytes_written = write_gpx_output(&engine, file_id, export_options, &target)?;
+    let bytes_written =
+        write_export_output(&mut engine, file_id, export_options, output_format, &target)?;
 
     if target.is_stdout() {
         return Ok(());

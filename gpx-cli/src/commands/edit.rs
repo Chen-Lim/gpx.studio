@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 use clap::{Args, ValueEnum};
 use gpx_engine::api::{commands as gpx_cmd, queries};
 use gpx_engine::{CleanType, ExportOptions, FileId, MergeType, SelectMode, SplitType};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::commands::io::{
     EditSummary, GpxEngine, OutputArgs, OutputTarget, SelectorArgs, apply_selector, check_outcome,
     emit_edit_summary, file_counts, load_multiple_files, load_single_file, parse_rfc3339_ms,
-    resolve_output_target, sanitize_stem, write_gpx_output,
+    resolve_output_target, sanitize_stem, write_bytes_to_target, write_gpx_output,
 };
+use crate::geojson::export_geojson;
 use crate::output::{OutputMode, print_result};
 use crate::types::{BBox, CliError, CliResult, LatLon};
 
@@ -1177,6 +1178,44 @@ pub fn run_style(args: StyleArgs, output: OutputMode) -> CliResult<()> {
 // export
 // ---------------------------------------------------------------------------
 
+/// File format written by `export` and by a pipeline `export` step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputFormat {
+    /// GPX 1.1 XML (default).
+    #[default]
+    Gpx,
+    /// GeoJSON FeatureCollection with track properties.
+    Geojson,
+}
+
+impl OutputFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutputFormat::Gpx => "gpx",
+            OutputFormat::Geojson => "geojson",
+        }
+    }
+}
+
+/// Writes `file_id` as GPX or GeoJSON according to `format`.
+pub fn write_export_output(
+    engine: &mut GpxEngine,
+    file_id: Uuid,
+    options: ExportOptions,
+    format: OutputFormat,
+    target: &OutputTarget,
+) -> CliResult<usize> {
+    match format {
+        OutputFormat::Gpx => write_gpx_output(engine, file_id, options, target),
+        OutputFormat::Geojson => {
+            let bytes = export_geojson(engine, file_id, options)?;
+            write_bytes_to_target(&bytes, target)?;
+            Ok(bytes.len())
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct ExportArgs {
     /// Input GPX file path (or `-` for stdin).
@@ -1184,6 +1223,10 @@ pub struct ExportArgs {
 
     #[command(flatten)]
     pub out: OutputArgs,
+
+    /// File format to write: `gpx` (default) or `geojson`. A `.geojson` path does not change this.
+    #[arg(long, value_enum, default_value_t = OutputFormat::Gpx)]
+    pub output_format: OutputFormat,
 
     /// Strip `<time>` timestamps.
     #[arg(long)]
@@ -1211,8 +1254,13 @@ pub struct ExportArgs {
 }
 
 pub fn run_export(args: ExportArgs, output: OutputMode) -> CliResult<()> {
+    if args.output_format == OutputFormat::Geojson && args.out.in_place {
+        return Err(CliError::InvalidInput(
+            "--output-format geojson cannot be used with --in-place".to_owned(),
+        ));
+    }
     let target = resolve_output_target(&args.input, &args.out)?;
-    let (engine, file_id) = load_single_file(&args.input)?;
+    let (mut engine, file_id) = load_single_file(&args.input)?;
     let (pts, wpts) = file_counts(&engine, file_id);
     let options = ExportOptions {
         time: !args.no_time,
@@ -1222,7 +1270,8 @@ pub fn run_export(args: ExportArgs, output: OutputMode) -> CliResult<()> {
         power: !args.no_power,
         osm: !args.no_osm,
     };
-    let bytes_written = write_gpx_output(&engine, file_id, options, &target)?;
+    let bytes_written =
+        write_export_output(&mut engine, file_id, options, args.output_format, &target)?;
     let summary = EditSummary {
         operation: "export".to_owned(),
         input: args.input,
@@ -1233,6 +1282,7 @@ pub fn run_export(args: ExportArgs, output: OutputMode) -> CliResult<()> {
         waypoints_before: wpts,
         waypoints_after: wpts,
         details: Some(serde_json::json!({
+            "output_format": args.output_format,
             "time": options.time,
             "hr": options.hr,
             "cad": options.cad,

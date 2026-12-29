@@ -903,3 +903,97 @@ fn test_e2e_route_multi_line_hub_snap_radius_and_auto_fallback() {
     assert_eq!(fb_json["ok"], true);
     assert_eq!(fb_json["data"]["point_count"], 2);
 }
+
+/// GeoJSON export keeps time/HR properties, honors `--no-hr`, and leaves default export as GPX.
+#[test]
+fn test_e2e_export_geojson_properties_and_default_gpx() {
+    let dir = tempfile::tempdir().unwrap();
+    let time_gpx = fixture_path("with_time.gpx");
+    let hr_gpx = fixture_path("with_hr.gpx");
+    let simple_gpx = fixture_path("simple.gpx");
+
+    let time_out = gpx_cli_cmd()
+        .args([
+            "export",
+            time_gpx.to_str().unwrap(),
+            "--output-format",
+            "geojson",
+            "-o",
+            "-",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let time_json: Value = serde_json::from_slice(&time_out).unwrap();
+    assert_eq!(time_json["type"], "FeatureCollection");
+    assert!(time_json.get("ok").is_none());
+    let time_props = &time_json["features"][0]["properties"];
+    let times = time_props["time"].as_array().unwrap();
+    assert!(!times.is_empty());
+    chrono::DateTime::parse_from_rfc3339(times[0].as_str().unwrap()).unwrap();
+
+    let hr_path = dir.path().join("with_hr.geojson");
+    gpx_cli_cmd()
+        .args([
+            "--json",
+            "export",
+            hr_gpx.to_str().unwrap(),
+            "--output-format",
+            "geojson",
+            "-o",
+            hr_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let hr_json: Value = serde_json::from_slice(&fs::read(&hr_path).unwrap()).unwrap();
+    assert!(
+        hr_json["features"][0]["properties"]["hr"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_f64() == Some(150.0))
+    );
+
+    let no_hr_path = dir.path().join("no_hr.geojson");
+    gpx_cli_cmd()
+        .args([
+            "export",
+            hr_gpx.to_str().unwrap(),
+            "--output-format",
+            "geojson",
+            "--no-hr",
+            "-o",
+            no_hr_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let no_hr_json: Value = serde_json::from_slice(&fs::read(&no_hr_path).unwrap()).unwrap();
+    assert!(no_hr_json["features"][0]["properties"].get("hr").is_none());
+
+    let default_out = dir.path().join("default.gpx");
+    gpx_cli_cmd()
+        .args([
+            "export",
+            simple_gpx.to_str().unwrap(),
+            "-o",
+            default_out.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let default_xml = fs::read_to_string(&default_out).unwrap();
+    assert!(default_xml.contains("<gpx"));
+    assert!(!default_xml.contains("FeatureCollection"));
+
+    gpx_cli_cmd()
+        .args([
+            "export",
+            simple_gpx.to_str().unwrap(),
+            "--output-format",
+            "geojson",
+            "--in-place",
+        ])
+        .assert()
+        .failure();
+}
