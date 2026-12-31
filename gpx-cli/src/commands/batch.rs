@@ -191,6 +191,70 @@ pub fn collect_batch_inputs(in_dir: &Path) -> CliResult<Vec<BatchInput>> {
     Ok(inputs)
 }
 
+/// Canonical path used to compare directories and files that may not exist yet.
+fn resolve_path_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    match fs::canonicalize(parent) {
+        Ok(canonical_parent) => canonical_parent.join(name),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+fn paths_equal_after_resolve(left: &Path, right: &Path) -> bool {
+    resolve_path_for_compare(left) == resolve_path_for_compare(right)
+}
+
+/// Fails when `--in-dir` and `--out-dir` are the same directory, or any output
+/// path would overwrite its source GPX. Exit code 2.
+pub fn ensure_batch_outputs_do_not_overwrite_inputs(
+    in_dir: &Path,
+    out_dir: &Path,
+    inputs: &[BatchInput],
+    kind: BatchOutputKind,
+) -> CliResult<()> {
+    if in_dir.exists() && out_dir.exists() {
+        let in_resolved = fs::canonicalize(in_dir).map_err(|e| {
+            CliError::FileError(format!(
+                "failed to resolve batch input directory '{}': {e}",
+                in_dir.display()
+            ))
+        })?;
+        let out_resolved = fs::canonicalize(out_dir).map_err(|e| {
+            CliError::FileError(format!(
+                "failed to resolve batch output directory '{}': {e}",
+                out_dir.display()
+            ))
+        })?;
+        if in_resolved == out_resolved {
+            return Err(CliError::InvalidInput(format!(
+                "batch --in-dir and --out-dir resolve to the same directory '{}'; refusing to overwrite source GPX files",
+                in_resolved.display()
+            )));
+        }
+    }
+
+    for input in inputs {
+        let out_path = out_dir.join(batch_output_file_name(&input.file_name, kind));
+        if paths_equal_after_resolve(&input.path, &out_path) {
+            return Err(CliError::InvalidInput(format!(
+                "batch output '{}' would overwrite source '{}'",
+                out_path.display(),
+                input.path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Fails when two inputs would write the same `--out-dir` file name.
 pub fn ensure_unique_batch_outputs(inputs: &[BatchInput], kind: BatchOutputKind) -> CliResult<()> {
     let mut seen: HashMap<String, &str> = HashMap::new();
@@ -225,12 +289,24 @@ pub fn run_batch(args: BatchArgs, config: &Config, output: OutputMode) -> CliRes
     };
     let inputs = collect_batch_inputs(&args.in_dir)?;
     ensure_unique_batch_outputs(&inputs, output_kind)?;
+    ensure_batch_outputs_do_not_overwrite_inputs(
+        &args.in_dir,
+        &args.out_dir,
+        &inputs,
+        output_kind,
+    )?;
     fs::create_dir_all(&args.out_dir).map_err(|e| {
         CliError::FileError(format!(
             "failed to create batch output directory '{}': {e}",
             args.out_dir.display()
         ))
     })?;
+    ensure_batch_outputs_do_not_overwrite_inputs(
+        &args.in_dir,
+        &args.out_dir,
+        &inputs,
+        output_kind,
+    )?;
 
     let mut succeeded = Vec::new();
     let mut failures = Vec::new();
@@ -1016,6 +1092,86 @@ mod tests {
         assert_eq!(geo_err.exit_code(), 2);
         assert!(geo_err.to_string().contains("ride.geojson"));
         assert!(!dir.path().join("geo").exists());
+    }
+
+    #[test]
+    fn test_batch_rejects_same_in_and_out_dir_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let same = dir.path().join("same");
+        fs::create_dir(&same).unwrap();
+        copy_fixture(&same, "simple.gpx", "a.gpx");
+        let original = fs::read(same.join("a.gpx")).unwrap();
+
+        let err = run_batch(
+            BatchArgs {
+                in_dir: same.clone(),
+                out_dir: same.clone(),
+                command: vec!["reverse".into()],
+            },
+            &Config::default(),
+            OutputMode::Text,
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("same directory"));
+        assert_eq!(fs::read(same.join("a.gpx")).unwrap(), original);
+
+        let dotted = dir.path().join("same").join(".");
+        let dotted_err = run_batch(
+            BatchArgs {
+                in_dir: same.clone(),
+                out_dir: dotted,
+                command: vec!["reverse".into()],
+            },
+            &Config::default(),
+            OutputMode::Text,
+        )
+        .unwrap_err();
+        assert_eq!(dotted_err.exit_code(), 2);
+        assert_eq!(fs::read(same.join("a.gpx")).unwrap(), original);
+    }
+
+    #[test]
+    fn test_batch_rejects_output_path_that_equals_input_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_dir = dir.path().join("in");
+        let out_dir = dir.path().join("out");
+        fs::create_dir(&in_dir).unwrap();
+        fs::create_dir(&out_dir).unwrap();
+        copy_fixture(&in_dir, "simple.gpx", "ride.gpx");
+        let original = fs::read(in_dir.join("ride.gpx")).unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(in_dir.join("ride.gpx"), out_dir.join("ride.gpx")).unwrap();
+            let err = run_batch(
+                BatchArgs {
+                    in_dir: in_dir.clone(),
+                    out_dir: out_dir.clone(),
+                    command: vec!["reverse".into()],
+                },
+                &Config::default(),
+                OutputMode::Text,
+            )
+            .unwrap_err();
+            assert_eq!(err.exit_code(), 2);
+            assert!(err.to_string().contains("overwrite"));
+            assert_eq!(fs::read(in_dir.join("ride.gpx")).unwrap(), original);
+        }
+
+        let inputs = vec![BatchInput {
+            path: in_dir.join("ride.gpx"),
+            file_name: "ride.gpx".to_owned(),
+        }];
+        let same_path_err = ensure_batch_outputs_do_not_overwrite_inputs(
+            &in_dir,
+            &in_dir,
+            &inputs,
+            BatchOutputKind::Gpx,
+        )
+        .unwrap_err();
+        assert_eq!(same_path_err.exit_code(), 2);
+        assert_eq!(fs::read(in_dir.join("ride.gpx")).unwrap(), original);
     }
 
     #[test]

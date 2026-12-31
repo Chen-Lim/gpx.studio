@@ -1124,6 +1124,31 @@ fn test_e2e_batch_directory_simplify_failure_pipeline_and_geojson() {
     assert!(!geo_out.join("tuesday.gpx").exists());
 }
 
+/// Same `--in-dir` and `--out-dir` must fail before overwriting source GPX.
+#[test]
+fn test_e2e_batch_rejects_same_in_and_out_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let same = dir.path().join("same");
+    fs::create_dir(&same).unwrap();
+    fs::copy(fixture_path("simple.gpx"), same.join("a.gpx")).unwrap();
+    let original = fs::read(same.join("a.gpx")).unwrap();
+
+    gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            same.to_str().unwrap(),
+            "--out-dir",
+            same.to_str().unwrap(),
+            "--",
+            "reverse",
+        ])
+        .assert()
+        .code(exit_code::INVALID_INPUT);
+    assert_eq!(fs::read(same.join("a.gpx")).unwrap(), original);
+}
+
 /// Hyphen-leading `--in-dir` / `--out-dir` must still be parsed as paths.
 #[test]
 fn test_e2e_batch_hyphen_leading_in_and_out_dirs() {
