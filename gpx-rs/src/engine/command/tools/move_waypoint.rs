@@ -19,6 +19,7 @@ impl Apply for MoveWaypoint {
                 lat: self.lat,
             };
             wpt.ele = self.ele;
+            wpt.has_ele = self.ele.is_finite();
         })
     }
 }

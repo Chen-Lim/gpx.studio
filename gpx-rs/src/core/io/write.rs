@@ -231,7 +231,9 @@ fn write_coordinates<'a>(
 
 fn write_waypoint(w: &mut XmlWriter, wpt: &Waypoint, options: ExportOptions) -> io::Result<()> {
     write_coordinates(w, "wpt", wpt.coordinates).write_inner_content(|w| {
-        number(w, "ele", wpt.ele)?;
+        if wpt.has_ele {
+            number(w, "ele", wpt.ele)?;
+        }
         if options.time {
             time(w, wpt.time)?;
         }
@@ -580,6 +582,24 @@ mod tests {
         let again = parse(&written, &mut categories).unwrap();
         assert_eq!(again.info.name, "a <b> & c");
         assert_eq!(again.trk[0].info.name.as_deref(), Some("a <b> & c"));
+    }
+
+    #[test]
+    fn test_missing_waypoint_elevation_is_not_written() {
+        let data = br#"<gpx>
+            <wpt lat="1" lon="2"><name>missing</name></wpt>
+            <wpt lat="1" lon="2"><ele>0.0</ele><name>sea</name></wpt>
+        </gpx>"#;
+        let file = parse(data, &mut Default::default()).unwrap();
+        let text = written_text(&file, &Default::default(), ExportOptions::ALL);
+        let missing = text.split("<name>missing</name>").next().unwrap();
+        assert!(!missing.contains("<ele>"));
+        assert!(text.contains("<ele>0</ele>"));
+        let again = parse(text.as_bytes(), &mut Default::default()).unwrap();
+        let wpt: Vec<_> = again.wpt.iter().collect();
+        assert!(!wpt[0].has_ele);
+        assert!(wpt[1].has_ele);
+        assert_eq!(wpt[1].ele, 0.0);
     }
 
     #[test]

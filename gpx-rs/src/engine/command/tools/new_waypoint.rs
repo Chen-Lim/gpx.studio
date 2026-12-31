@@ -31,6 +31,7 @@ pub fn set_waypoint_fields(
     let (lng, lat, ele) = position;
     waypoint.coordinates = LngLat { lng, lat };
     waypoint.ele = ele;
+    waypoint.has_ele = ele.is_finite();
     waypoint.name = non_empty(name);
     waypoint.desc = non_empty(desc);
     // the description is also the comment, as it is what the other applications show
