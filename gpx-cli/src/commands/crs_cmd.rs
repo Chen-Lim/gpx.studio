@@ -67,7 +67,8 @@ pub struct CrsArgs {
     #[arg(long = "to", value_enum)]
     pub to: CrsKind,
 
-    /// Replace the default mainland rectangle (`west,south,east,north`).
+    /// Replace the default mainland rectangle (`west,south,east,north`). Drops the default
+    /// Hong Kong / Macau / Taiwan exclusions so a fuzzy border can be judged by hand.
     #[arg(long = "mask-bbox")]
     pub mask_bbox: Option<BBox>,
 
@@ -75,7 +76,9 @@ pub struct CrsArgs {
     #[arg(long = "exclude-bbox")]
     pub exclude_bbox: Vec<BBox>,
 
-    /// Convert every selected point, including Hong Kong, Macau and Taiwan.
+    /// Ignore the default mainland rectangle and the default Hong Kong / Macau / Taiwan
+    /// exclusions. `--mask-bbox` and `--exclude-bbox` still apply. The GCJ-02 formula stays
+    /// the identity outside the community China rectangle.
     #[arg(long = "force-mask")]
     pub force_mask: bool,
 
@@ -91,30 +94,47 @@ pub struct CrsCounts {
     pub skipped: usize,
 }
 
+fn bbox_to_crs(bbox: BBox) -> CrsBBox {
+    CrsBBox {
+        west: bbox.west,
+        south: bbox.south,
+        east: bbox.east,
+        north: bbox.north,
+    }
+}
+
+/// World rectangle used when `--force-mask` is set without `--mask-bbox`.
+const WORLD_MASK: CrsBBox = CrsBBox {
+    west: -180.0,
+    south: -90.0,
+    east: 180.0,
+    north: 90.0,
+};
+
 pub fn mask_from_args(
     mask_bbox: Option<BBox>,
     exclude_bbox: &[BBox],
     force_mask: bool,
 ) -> ConversionMask {
-    if force_mask {
-        return ConversionMask::force_all();
-    }
-    let mut mask = ConversionMask::mainland_default();
-    if let Some(bbox) = mask_bbox {
-        mask.include = CrsBBox {
-            west: bbox.west,
-            south: bbox.south,
-            east: bbox.east,
-            north: bbox.north,
-        };
-    }
+    let mut mask = if force_mask {
+        ConversionMask {
+            include: mask_bbox.map(bbox_to_crs).unwrap_or(WORLD_MASK),
+            exclude: Vec::new(),
+            force: false,
+        }
+    } else if let Some(bbox) = mask_bbox {
+        // Manual include replaces the default mainland rectangle and drops the default
+        // HMT exclusions. The caller can put Hong Kong back with `--exclude-bbox`.
+        ConversionMask {
+            include: bbox_to_crs(bbox),
+            exclude: Vec::new(),
+            force: false,
+        }
+    } else {
+        ConversionMask::mainland_default()
+    };
     for bbox in exclude_bbox {
-        mask.exclude.push(CrsBBox {
-            west: bbox.west,
-            south: bbox.south,
-            east: bbox.east,
-            north: bbox.north,
-        });
+        mask.exclude.push(bbox_to_crs(*bbox));
     }
     mask
 }
@@ -323,6 +343,27 @@ mod tests {
                 .unwrap();
         assert!(xml.contains("lat=\"22.52818\"") || xml.contains("lat=\"22.5281800\""));
         assert!(!xml.contains("lon=\"116.397428\""));
+    }
+
+    #[test]
+    fn mask_bbox_drops_default_hmt_exclusions() {
+        let shenzhen = BBox::new(113.75, 22.45, 114.65, 22.90).unwrap();
+        let mask = mask_from_args(Some(shenzhen), &[], false);
+        // Futian converts, and so does Lo Wu unless the caller adds --exclude-bbox.
+        assert!(mask.should_convert(114.0514, 22.5408));
+        assert!(mask.should_convert(114.1135146, 22.5281800));
+        let hong_kong = BBox::new(113.825, 22.143, 114.442, 22.535).unwrap();
+        let masked = mask_from_args(Some(shenzhen), &[hong_kong], false);
+        assert!(masked.should_convert(114.0514, 22.5408));
+        assert!(!masked.should_convert(114.1135146, 22.5281800));
+    }
+
+    #[test]
+    fn force_mask_still_honors_exclude_bbox() {
+        let beijing = BBox::new(116.0, 39.0, 117.0, 40.0).unwrap();
+        let mask = mask_from_args(None, &[beijing], true);
+        assert!(!mask.should_convert(116.397428, 39.90923));
+        assert!(mask.should_convert(114.1135146, 22.5281800));
     }
 
     #[test]

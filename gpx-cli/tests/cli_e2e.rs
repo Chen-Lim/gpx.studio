@@ -1356,6 +1356,53 @@ fn test_e2e_crs_converts_mainland_and_leaves_hong_kong() {
 }
 
 #[test]
+fn test_e2e_crs_converts_futian_and_gongbei_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("border.gpx");
+    let output = dir.path().join("out.gpx");
+    fs::write(
+        &input,
+        r#"<?xml version="1.0"?><gpx version="1.1" creator="t">
+          <wpt lat="22.5408" lon="114.0514"><name>futian</name></wpt>
+          <wpt lat="22.216" lon="113.549"><name>gongbei</name></wpt>
+          <wpt lat="22.5281800" lon="114.1135146"><name>lowu</name></wpt>
+          <trk><trkseg>
+            <trkpt lat="22.5408" lon="114.0514"/>
+            <trkpt lat="22.216" lon="113.549"/>
+          </trkseg></trk>
+        </gpx>"#,
+    )
+    .unwrap();
+
+    gpx_cli_cmd()
+        .args([
+            "crs",
+            input.to_str().unwrap(),
+            "--from",
+            "wgs84",
+            "--to",
+            "gcj02",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let xml = fs::read_to_string(&output).unwrap();
+    assert!(
+        !xml.contains("lon=\"114.0514\""),
+        "Futian must convert by default: {xml}"
+    );
+    assert!(
+        !xml.contains("lon=\"113.549\""),
+        "Gongbei must convert by default: {xml}"
+    );
+    assert!(
+        xml.contains("lat=\"22.52818\"") || xml.contains("lat=\"22.5281800\""),
+        "Lo Wu must stay unchanged: {xml}"
+    );
+}
+
+#[test]
 fn test_e2e_crs_requires_from() {
     gpx_cli_cmd()
         .args(["crs", "in.gpx", "--to", "wgs84"])
