@@ -80,6 +80,18 @@ mod tests {
     }
 
     #[test]
+    fn test_load_rejects_non_gpx_root() {
+        let mut fx = Fixture::default();
+        let result = Load {
+            data: b"<html><body>not gpx</body></html>",
+            name: "page",
+        }
+        .apply(&mut fx.state());
+        assert!(matches!(result, Err(CommandError::InvalidData(_))));
+        assert!(fx.files.is_empty());
+    }
+
+    #[test]
     fn test_load_invalid_file_changes_nothing() {
         let mut fx = Fixture::default();
         crate::New {
