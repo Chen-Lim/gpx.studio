@@ -15,6 +15,7 @@ pub const DEFAULT_DEM_TILE_SIZE: u32 = 512;
 pub const DEFAULT_GRAPHHOPPER_URL: &str = "https://graphhopper.gpx.studio/route";
 pub const DEFAULT_BROUTER_URL: &str = "https://brouter.de/brouter";
 pub const DEFAULT_OVERPASS_URL: &str = "https://overpass.gpx.studio/api/interpreter";
+pub const DEFAULT_BAIDU_GEOCONV_URL: &str = "https://api.map.baidu.com/geoconv/v2/";
 pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 30;
 pub const DEFAULT_USER_AGENT: &str = concat!("gpx-cli/", env!("CARGO_PKG_VERSION"));
 
@@ -29,6 +30,9 @@ pub struct Config {
     pub brouter_url: String,
     pub overpass_url: String,
     pub remote_match_url: Option<String>,
+    /// Baidu Maps AK for BD-09 geoconv. Also read from `GPX_CLI_BAIDU_AK`.
+    pub baidu_ak: Option<String>,
+    pub baidu_geoconv_url: String,
     pub http_timeout_secs: u64,
     pub user_agent: String,
 }
@@ -44,6 +48,8 @@ impl Default for Config {
             brouter_url: DEFAULT_BROUTER_URL.to_owned(),
             overpass_url: DEFAULT_OVERPASS_URL.to_owned(),
             remote_match_url: None,
+            baidu_ak: None,
+            baidu_geoconv_url: DEFAULT_BAIDU_GEOCONV_URL.to_owned(),
             http_timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
             user_agent: DEFAULT_USER_AGENT.to_owned(),
         }
@@ -150,6 +156,18 @@ impl Config {
                 self.remote_match_url = Some(v);
             }
         }
+        if let Ok(v) = env::var("GPX_CLI_BAIDU_AK") {
+            if v.is_empty() {
+                self.baidu_ak = None;
+            } else {
+                self.baidu_ak = Some(v);
+            }
+        }
+        if let Ok(v) = env::var("GPX_CLI_BAIDU_GEOCONV_URL")
+            && !v.is_empty()
+        {
+            self.baidu_geoconv_url = v;
+        }
     }
 
     /// Renders a commented default TOML configuration string.
@@ -174,6 +192,8 @@ mod tests {
         assert_eq!(parsed.brouter_url, DEFAULT_BROUTER_URL);
         assert_eq!(parsed.overpass_url, DEFAULT_OVERPASS_URL);
         assert_eq!(parsed.remote_match_url, None);
+        assert_eq!(parsed.baidu_ak, None);
+        assert_eq!(parsed.baidu_geoconv_url, DEFAULT_BAIDU_GEOCONV_URL);
     }
 
     #[test]

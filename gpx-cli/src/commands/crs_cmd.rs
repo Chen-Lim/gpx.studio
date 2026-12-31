@@ -1,37 +1,47 @@
-//! `crs` subcommand: explicit WGS84 ↔ GCJ-02 conversion. BD-09 is added in a later commit.
+//! `crs` subcommand: explicit conversion among WGS84, GCJ-02 and BD-09.
 
 use clap::{Args, ValueEnum};
 use gpx_engine::api::{commands as gpx_cmd, queries};
-use gpx_engine::{ConversionMask, CrsBBox, ExportOptions, LocalCrs};
+use gpx_engine::{ConversionMask, CrsBBox, ExportOptions, LocalCrs, gcj02_to_wgs84};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::baidu::{GeoconvModel, geoconv};
 use crate::commands::io::{
     EditSummary, GpxEngine, OutputArgs, SelectorArgs, apply_selector, check_outcome,
     emit_edit_summary, file_counts, load_single_file, resolve_output_target, write_gpx_output,
 };
+use crate::config::Config;
 use crate::output::OutputMode;
-use crate::types::{BBox, CliResult};
+use crate::types::{BBox, CliError, CliResult};
 
-/// Coordinate systems accepted by `crs` in the GCJ-02-only commit.
+/// Coordinate systems accepted by `crs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CrsKind {
     Wgs84,
     Gcj02,
+    Bd09,
 }
 
 impl CrsKind {
-    fn local(self) -> LocalCrs {
+    fn local(self) -> Option<LocalCrs> {
         match self {
-            Self::Wgs84 => LocalCrs::Wgs84,
-            Self::Gcj02 => LocalCrs::Gcj02,
+            Self::Wgs84 => Some(LocalCrs::Wgs84),
+            Self::Gcj02 => Some(LocalCrs::Gcj02),
+            Self::Bd09 => None,
         }
+    }
+
+    fn needs_baidu(self, to: Self) -> bool {
+        self != to && (self == Self::Bd09 || to == Self::Bd09)
     }
 
     fn algorithm(self, to: Self) -> &'static str {
         if self == to {
             "identity"
+        } else if self.needs_baidu(to) {
+            "baidu-geoconv"
         } else {
             "gcj02-community-iterative"
         }
@@ -68,6 +78,10 @@ pub struct CrsArgs {
     /// Convert every selected point, including Hong Kong, Macau and Taiwan.
     #[arg(long = "force-mask")]
     pub force_mask: bool,
+
+    /// Refuse BD-09 conversion, which needs the Baidu network service.
+    #[arg(long)]
+    pub offline: bool,
 }
 
 /// Counts reported in the `crs` summary.
@@ -135,25 +149,99 @@ fn count_changes(before: &[(f64, f64)], after: &[(f64, f64)]) -> CrsCounts {
     CrsCounts { converted, skipped }
 }
 
+fn baidu_model(from: CrsKind, to: CrsKind) -> CliResult<GeoconvModel> {
+    match (from, to) {
+        (CrsKind::Gcj02, CrsKind::Bd09) => Ok(GeoconvModel::Gcj02ToBd09),
+        (CrsKind::Wgs84, CrsKind::Bd09) => Ok(GeoconvModel::Wgs84ToBd09),
+        (CrsKind::Bd09, CrsKind::Gcj02 | CrsKind::Wgs84) => Ok(GeoconvModel::Bd09ToGcj02),
+        _ => Err(CliError::InvalidInput(
+            "internal error: Baidu model requested for a local conversion".to_owned(),
+        )),
+    }
+}
+
+fn convert_with_baidu(
+    points: &[(f64, f64)],
+    from: CrsKind,
+    to: CrsKind,
+    mask: &ConversionMask,
+    config: &Config,
+) -> CliResult<Vec<(f64, f64)>> {
+    let mut selected = Vec::new();
+    let mut index_map = Vec::new();
+    for (i, &(lng, lat)) in points.iter().enumerate() {
+        if mask.should_convert(lng, lat) {
+            selected.push((lng, lat));
+            index_map.push(i);
+        }
+    }
+    let mut converted = geoconv(config, &selected, baidu_model(from, to)?)?;
+    if to == CrsKind::Wgs84 {
+        converted = converted
+            .into_iter()
+            .map(|(lng, lat)| gcj02_to_wgs84(lng, lat))
+            .collect();
+    }
+    let mut out = points.to_vec();
+    for (dst, src) in index_map.into_iter().zip(converted) {
+        out[dst] = src;
+    }
+    Ok(out)
+}
+
+/// Options for one in-memory `crs` conversion.
+pub struct CrsApply<'a> {
+    pub from: CrsKind,
+    pub to: CrsKind,
+    pub mask: ConversionMask,
+    pub include_waypoints: bool,
+    pub config: &'a Config,
+    pub offline: bool,
+}
+
 /// Converts the current selection. `from == to` leaves coordinates unchanged.
 pub fn apply_crs(
     engine: &mut GpxEngine,
     file_id: Uuid,
-    from: CrsKind,
-    to: CrsKind,
-    mask: ConversionMask,
-    include_waypoints: bool,
+    opts: CrsApply<'_>,
 ) -> CliResult<CrsCounts> {
+    let CrsApply {
+        from,
+        to,
+        mask,
+        include_waypoints,
+        config,
+        offline,
+    } = opts;
     let before = snapshot_selected(engine, file_id, include_waypoints);
     if from != to {
-        let outcome = gpx_cmd::transform_crs(engine, from.local(), to.local(), mask);
-        check_outcome(&outcome, "crs")?;
+        if from.needs_baidu(to) {
+            if offline {
+                return Err(CliError::OfflineDataMissing(
+                    "BD-09 conversion needs Baidu geoconv; omit --offline or convert GCJ-02 locally"
+                        .to_owned(),
+                ));
+            }
+            let after_pts = convert_with_baidu(&before, from, to, &mask, config)?;
+            let lng: Vec<f64> = after_pts.iter().map(|p| p.0).collect();
+            let lat: Vec<f64> = after_pts.iter().map(|p| p.1).collect();
+            let outcome = gpx_cmd::replace_coordinates(engine, &lng, &lat);
+            check_outcome(&outcome, "crs")?;
+        } else {
+            let outcome = gpx_cmd::transform_crs(
+                engine,
+                from.local().expect("local crs"),
+                to.local().expect("local crs"),
+                mask,
+            );
+            check_outcome(&outcome, "crs")?;
+        }
     }
     let after = snapshot_selected(engine, file_id, include_waypoints);
     Ok(count_changes(&before, &after))
 }
 
-pub fn run_crs(args: CrsArgs, output: OutputMode) -> CliResult<()> {
+pub fn run_crs(args: CrsArgs, config: &Config, output: OutputMode) -> CliResult<()> {
     let target = resolve_output_target(&args.input, &args.out)?;
     let (mut engine, file_id) = load_single_file(&args.input)?;
     let (pts_before, wpt_before) = file_counts(&engine, file_id);
@@ -165,10 +253,14 @@ pub fn run_crs(args: CrsArgs, output: OutputMode) -> CliResult<()> {
     let counts = apply_crs(
         &mut engine,
         file_id,
-        args.from,
-        args.to,
-        mask,
-        include_waypoints,
+        CrsApply {
+            from: args.from,
+            to: args.to,
+            mask,
+            include_waypoints,
+            config,
+            offline: args.offline,
+        },
     )?;
     let (pts_after, wpt_after) = file_counts(&engine, file_id);
     let bytes_written = write_gpx_output(&engine, file_id, ExportOptions::ALL, &target)?;
@@ -214,10 +306,14 @@ mod tests {
         let counts = apply_crs(
             &mut engine,
             file_id,
-            CrsKind::Wgs84,
-            CrsKind::Gcj02,
-            ConversionMask::mainland_default(),
-            true,
+            CrsApply {
+                from: CrsKind::Wgs84,
+                to: CrsKind::Gcj02,
+                mask: ConversionMask::mainland_default(),
+                include_waypoints: true,
+                config: &crate::config::Config::default(),
+                offline: false,
+            },
         )
         .unwrap();
         assert_eq!(counts.converted, 2);
@@ -227,5 +323,55 @@ mod tests {
                 .unwrap();
         assert!(xml.contains("lat=\"22.52818\"") || xml.contains("lat=\"22.5281800\""));
         assert!(!xml.contains("lon=\"116.397428\""));
+    }
+
+    #[test]
+    fn bd09_to_wgs84_uses_mock_baidu_then_local_inverse() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            // Beijing GCJ-02-ish numbers; the local inverse then moves them.
+            let body = r#"{"status":0,"result":[{"x":116.403632,"y":39.910125}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        let gpx = br#"<?xml version="1.0"?><gpx version="1.1" creator="t">
+          <trk><trkseg><trkpt lat="39.915" lon="116.404"/></trkseg></trk>
+        </gpx>"#;
+        let (mut engine, file_id) = load_single_file_from_bytes(gpx, "bd").unwrap();
+        gpx_cmd::select(&mut engine, &[file_id], gpx_engine::SelectMode::Replace);
+        let config = crate::config::Config {
+            baidu_ak: Some("test-ak".to_owned()),
+            baidu_geoconv_url: format!("http://{addr}/geoconv/v2/"),
+            ..crate::config::Config::default()
+        };
+        let counts = apply_crs(
+            &mut engine,
+            file_id,
+            CrsApply {
+                from: CrsKind::Bd09,
+                to: CrsKind::Wgs84,
+                mask: ConversionMask::force_all(),
+                include_waypoints: true,
+                config: &config,
+                offline: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(counts.converted, 1);
+        let lat = queries::lat(&engine)[0];
+        let lng = queries::lng(&engine)[0];
+        assert!((lng - 116.404).abs() > 1e-6 || (lat - 39.915).abs() > 1e-6);
     }
 }

@@ -131,7 +131,7 @@ pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult
         Commands::Smooth(args) => edit::run_smooth(args, output),
         Commands::InsertAnchor(args) => edit::run_insert_anchor(args, output),
         Commands::Export(args) => edit::run_export(args, output),
-        Commands::Crs(args) => crs_cmd::run_crs(args, output),
+        Commands::Crs(args) => crs_cmd::run_crs(args, config, output),
         Commands::Config(args) => config_cmd::run_config(args, config, output),
         Commands::Pipeline(args) => pipeline::run_pipeline(args, config, output),
         Commands::Batch(args) => batch::run_batch(args, config, output),

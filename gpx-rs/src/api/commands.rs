@@ -533,6 +533,18 @@ pub fn elevation<H: History>(engine: &mut Engine<H>, ele: &[f64]) -> Outcome {
     edit(engine, Command::Elevation(engine::Elevation { ele }))
 }
 
+/// Overwrites selected trackpoint and waypoint coordinates, in statistics order then waypoints.
+pub fn replace_coordinates<H: History>(
+    engine: &mut Engine<H>,
+    lng: &[f64],
+    lat: &[f64],
+) -> Outcome {
+    edit(
+        engine,
+        Command::ReplaceCoordinates(engine::ReplaceCoordinates { lng, lat }),
+    )
+}
+
 /// Converts selected points between WGS84 and GCJ-02, leaving points outside `mask` unchanged.
 pub fn transform_crs<H: History>(
     engine: &mut Engine<H>,
