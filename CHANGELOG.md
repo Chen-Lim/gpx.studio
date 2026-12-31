@@ -12,6 +12,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - `gpx-cli insert-anchor` exposes `gpx-engine`'s `insert_anchor` command.
 - `gpx-cli export --output-format geojson` writes a GeoJSON FeatureCollection with distance, elevation, RFC3339 time, sensors, and OSM tags. GPX remains the default export format. Pipeline `export` steps accept `"format": "geojson"`.
 - `gpx-cli batch --in-dir <dir> --out-dir <dir> -- <command>` repeats one single-file command or pipeline across top-level GPX files, keeps original output names, continues after a file failure, and exits `1` if any file failed.
+- `gpx-cli crs --from <crs> --to <crs>` converts WGS84, GCJ-02 and BD-09. GCJ-02 uses a local iterative inverse. BD-09 uses Baidu geoconv; BD-09 to WGS84 then applies the local inverse. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`. Pipeline `crs` steps and `batch -- crs` are supported.
 
 ### Fixed
 

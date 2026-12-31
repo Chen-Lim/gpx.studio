@@ -1312,3 +1312,133 @@ fn test_e2e_non_gpx_root_is_rejected_by_export_and_batch() {
     assert!(!out_dir.join("page.geojson").exists());
     assert_eq!(batch_json["data"]["failures"][0]["code"], "invalid_input");
 }
+
+const MIXED_CRS_GPX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="crs-e2e">
+  <wpt lat="39.90923" lon="116.397428"><name>beijing</name></wpt>
+  <wpt lat="22.5281800" lon="114.1135146"><name>lowu</name></wpt>
+  <trk><trkseg>
+    <trkpt lat="39.90923" lon="116.397428"/>
+    <trkpt lat="22.5281800" lon="114.1135146"/>
+  </trkseg></trk>
+</gpx>"#;
+
+#[test]
+fn test_e2e_crs_converts_mainland_and_leaves_hong_kong() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("mixed.gpx");
+    let output = dir.path().join("out.gpx");
+    fs::write(&input, MIXED_CRS_GPX).unwrap();
+
+    gpx_cli_cmd()
+        .args([
+            "crs",
+            input.to_str().unwrap(),
+            "--from",
+            "wgs84",
+            "--to",
+            "gcj02",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+
+    let xml = fs::read_to_string(&output).unwrap();
+    assert!(
+        xml.contains("lat=\"22.52818\"") || xml.contains("lat=\"22.5281800\""),
+        "Hong Kong Lo Wu must stay unchanged: {xml}"
+    );
+    assert!(
+        !xml.contains("lon=\"116.397428\""),
+        "Beijing must move under WGS84 to GCJ-02: {xml}"
+    );
+}
+
+#[test]
+fn test_e2e_crs_requires_from() {
+    gpx_cli_cmd()
+        .args(["crs", "in.gpx", "--to", "wgs84"])
+        .assert()
+        .code(exit_code::INVALID_INPUT);
+}
+
+#[test]
+fn test_e2e_batch_crs_keeps_original_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("in");
+    let out_dir = dir.path().join("out");
+    fs::create_dir(&in_dir).unwrap();
+    fs::write(in_dir.join("beijing.gpx"), MIXED_CRS_GPX).unwrap();
+
+    gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            in_dir.to_str().unwrap(),
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--",
+            "crs",
+            "--from",
+            "wgs84",
+            "--to",
+            "gcj02",
+        ])
+        .assert()
+        .success();
+    assert!(out_dir.join("beijing.gpx").exists());
+}
+
+#[test]
+fn test_e2e_crs_bd09_uses_mock_baidu() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let body = r#"{"status":0,"result":[{"x":116.403632,"y":39.910125}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("bd.gpx");
+    let output = dir.path().join("wgs.gpx");
+    fs::write(
+        &input,
+        r#"<?xml version="1.0"?><gpx version="1.1" creator="t"><trk><trkseg><trkpt lat="39.915" lon="116.404"/></trkseg></trk></gpx>"#,
+    )
+    .unwrap();
+
+    gpx_cli_cmd()
+        .env("GPX_CLI_BAIDU_AK", "test-ak")
+        .env(
+            "GPX_CLI_BAIDU_GEOCONV_URL",
+            format!("http://{addr}/geoconv/v2/"),
+        )
+        .args([
+            "crs",
+            input.to_str().unwrap(),
+            "--from",
+            "bd09",
+            "--to",
+            "wgs84",
+            "--force-mask",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let xml = fs::read_to_string(&output).unwrap();
+    assert!(!xml.contains("lon=\"116.404\""));
+}

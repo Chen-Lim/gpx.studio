@@ -22,9 +22,14 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
 - **Offline Region Packs (`region`)**:
   - Manage named offline packs (`manifest.json`, `dem.sqlite`, `roads.bin`) via Overpass/DEM tile download or local `.osm.pbf` import, with manual ETag/Last-Modified updates.
 - **Stateless In-Memory Pipelines (`pipeline`)**:
-  - Chain `match`, `calibrate_elevation`, `simplify`, `smooth`, `clip`, `insert_anchor`, `time`, `metadata`, `waypoint_add`, `export`, etc. in one pass without intermediate files.
+  - Chain `match`, `calibrate_elevation`, `simplify`, `smooth`, `clip`, `insert_anchor`, `time`, `metadata`, `waypoint_add`, `crs`, `export`, etc. in one pass without intermediate files.
 - **Directory Batch Processing (`batch`)**:
   - Repeat one single-file command or one pipeline spec across every top-level GPX in `--in-dir`, writing original file names into `--out-dir`.
+- **Coordinate conversion (`crs`)**:
+  - Explicit `--from` / `--to` among `wgs84`, `gcj02` and `bd09`. Load and export never convert automatically.
+  - WGS84 ↔ GCJ-02 uses the community formula locally; GCJ-02 → WGS84 uses an iterative inverse.
+  - BD-09 goes through Baidu geoconv. Baidu cannot convert to GPS, so BD-09 → WGS84 is Baidu to GCJ-02, then the local iterative inverse.
+  - Default mask converts mainland China only. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`. Use `--mask-bbox` and `--exclude-bbox` on fuzzy borders.
 
 ## Install & Build
 
@@ -219,6 +224,7 @@ Only the top level of `--in-dir` is scanned, and only `.gpx` files (extension ca
 | `smooth` | | Write back window-smoothed elevations (`--window` meters, default 100) |
 | `insert-anchor` | | Insert or mark a routing anchor at `--at lat,lon` |
 | `export` | | Export GPX (default) or GeoJSON (`--output-format geojson`) with selective stripping (`--no-time`, `--no-hr`, `--no-cad`, `--no-atemp`, `--no-power`, `--no-osm`) |
+| `crs` | | Convert coordinates with `--from` / `--to` (`wgs84`, `gcj02`, `bd09`). Does not run on load or export. |
 | `pipeline` | | Run a JSON multi-step pipeline in memory |
 | `batch` | | Repeat one single-file command or pipeline across top-level GPX files in `--in-dir` |
 | `config show\|init\|path` | | Show, initialize, or locate configuration and data directories |
@@ -256,11 +262,24 @@ Generate a default config with `gpx-cli config init`. Supported environment over
 | `GPX_CLI_BROUTER_URL` | `https://brouter.de/brouter` |
 | `GPX_CLI_OVERPASS_URL` | `https://overpass.gpx.studio/api/interpreter` |
 | `GPX_CLI_REMOTE_MATCH_URL` | *(unset — uses Overpass corridor + built-in Rust HMM)* |
+| `GPX_CLI_BAIDU_AK` | *(unset — required for `crs` when `--from` or `--to` is `bd09`)* |
+| `GPX_CLI_BAIDU_GEOCONV_URL` | `https://api.map.baidu.com/geoconv/v2/` |
 
 ## Coordinate Conventions (WGS-84)
 
 - **Points (`--via`, `--at`, `--center`)**: `"lat,lon"` (e.g. `46.5197,6.6323`). JSON objects always use named `{ "lat": ..., "lon": ... }`.
 - **Bounding boxes (`--bbox`)**: GIS/GDAL order `"west,south,east,north"` (e.g. `6.50,46.45,6.75,46.60`).
+- **Working CRS**: OSM matching, DEM elevation, routing and `clip --bbox` assume WGS84. GPX files do not record a CRS. Convert mainland GCJ-02 or BD-09 files with `crs` before `match`.
+- **GCJ-02**: Local conversion uses the widely implemented community formula, not a published official algorithm. The inverse is iterative. Results are consistent with that formula, not a surveyed ground truth.
+- **Hong Kong, Macau, Taiwan**: treated as WGS84 by default. Kinmen and Matsu sit on the Fujian coast; use `--exclude-bbox` or `--mask-bbox` when the default rectangles are wrong.
+- **BD-09**: requires a Baidu AK (`baidu_ak` or `GPX_CLI_BAIDU_AK`). `--offline` refuses BD-09. Baidu's service does not convert to GPS.
+- **Legal**: surveying law and GB 20263 constrain surveying work and public map publication. `crs` only rewrites local file numbers, and BD-09 conversion calls Baidu. Follow the laws and Baidu terms that apply to your use.
+
+```bash
+# Mainland GCJ-02 track → WGS84, then match
+gpx-cli crs track.gpx --from gcj02 --to wgs84 -o track-wgs84.gpx
+gpx-cli match track-wgs84.gpx -o matched.gpx
+```
 
 ## Output Format & Semantic Exit Codes
 
