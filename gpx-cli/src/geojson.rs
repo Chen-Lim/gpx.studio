@@ -306,7 +306,7 @@ fn insert_array(
 }
 
 fn waypoint_feature(wpt: &Waypoint, options: ExportOptions) -> Value {
-    let ele = wpt.ele.is_finite().then_some(wpt.ele);
+    let ele = (wpt.has_ele && wpt.ele.is_finite()).then_some(wpt.ele);
     let mut properties = Map::new();
     properties.insert("kind".to_owned(), json!("waypoint"));
     if let Some(name) = wpt.name.as_deref().filter(|n| !n.is_empty()) {
@@ -428,6 +428,47 @@ mod tests {
         let coords = point["geometry"]["coordinates"].as_array().unwrap();
         assert_eq!(coords.len(), 3);
         assert!((coords[2].as_f64().unwrap() - 122.0).abs() < 1e-9);
+        assert_eq!(point["properties"]["ele"][0], 122.0);
+    }
+
+    #[test]
+    fn test_waypoint_missing_elevation_is_2d_and_omits_ele() {
+        let gpx = br#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="50.7900" lon="4.4000"><name>missing</name></wpt>
+  <wpt lat="50.7901" lon="4.4001"><ele>0.0</ele><name>sea</name></wpt>
+  <wpt lat="50.7902" lon="4.4002"><ele>12.5</ele><name>hill</name></wpt>
+</gpx>
+"#;
+        let (mut engine, file_id) =
+            crate::commands::io::load_single_file_from_bytes(gpx, "waypoints").unwrap();
+        let bytes = export_geojson(&mut engine, file_id, ExportOptions::ALL).unwrap();
+        let geojson: Value = serde_json::from_slice(&bytes).unwrap();
+        let features = features(&geojson);
+        assert_eq!(features.len(), 3);
+
+        let missing = &features[0];
+        assert_eq!(missing["properties"]["kind"], "waypoint");
+        assert_eq!(missing["properties"]["name"], "missing");
+        assert!(missing["properties"].get("ele").is_none());
+        assert_eq!(
+            missing["geometry"]["coordinates"].as_array().unwrap().len(),
+            2
+        );
+
+        let sea = &features[1];
+        assert_eq!(sea["properties"]["name"], "sea");
+        assert_eq!(sea["properties"]["ele"][0], 0.0);
+        let sea_coords = sea["geometry"]["coordinates"].as_array().unwrap();
+        assert_eq!(sea_coords.len(), 3);
+        assert_eq!(sea_coords[2], 0.0);
+
+        let hill = &features[2];
+        assert_eq!(hill["properties"]["ele"][0], 12.5);
+        assert_eq!(
+            hill["geometry"]["coordinates"].as_array().unwrap().len(),
+            3
+        );
     }
 
     #[test]
