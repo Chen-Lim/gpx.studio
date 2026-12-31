@@ -174,6 +174,8 @@ gpx-cli export track.gpx --output-format geojson --no-hr -o -
 
 `--output-format geojson` cannot be combined with `--in-place`. A `.geojson` output path without `--output-format` still writes GPX.
 
+Each track segment, route, and waypoint is its own Feature. Coordinates are `[lon, lat]`, or `[lon, lat, ele]` when that geometry has a real elevation on every point. A waypoint without `<ele>` is written as a 2D Point and has no `ele` property; a real `<ele>0</ele>` stays `0`. `distance_km` is the distance along that Feature and starts at `0` on its first point.
+
 ### Directory Batch Processing
 
 ```bash
