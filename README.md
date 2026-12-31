@@ -29,7 +29,7 @@ A pure-Rust, single-binary GIS command-line tool wrapping [`gpx-engine`](gpx-rs/
   - Explicit `--from` / `--to` among `wgs84`, `gcj02` and `bd09`. Load and export never convert automatically.
   - WGS84 ↔ GCJ-02 uses the community formula locally; GCJ-02 → WGS84 uses an iterative inverse.
   - BD-09 goes through Baidu geoconv. Baidu cannot convert to GPS, so BD-09 → WGS84 is Baidu to GCJ-02, then the local iterative inverse.
-  - Default mask converts mainland China only. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`. Use `--mask-bbox` and `--exclude-bbox` on fuzzy borders.
+  - Default mask converts mainland China only. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`. `--mask-bbox` replaces the default rectangle and drops those default exclusions; add `--exclude-bbox` to keep a Hong Kong or Macau strip unchanged.
 
 ## Install & Build
 
@@ -271,8 +271,8 @@ Generate a default config with `gpx-cli config init`. Supported environment over
 - **Bounding boxes (`--bbox`)**: GIS/GDAL order `"west,south,east,north"` (e.g. `6.50,46.45,6.75,46.60`).
 - **Working CRS**: OSM matching, DEM elevation, routing and `clip --bbox` assume WGS84. GPX files do not record a CRS. Convert mainland GCJ-02 or BD-09 files with `crs` before `match`.
 - **GCJ-02**: Local conversion uses the widely implemented community formula, not a published official algorithm. The inverse is iterative. Results are consistent with that formula, not a surveyed ground truth.
-- **Hong Kong, Macau, Taiwan**: treated as WGS84 by default. Kinmen and Matsu sit on the Fujian coast; use `--exclude-bbox` or `--mask-bbox` when the default rectangles are wrong.
-- **BD-09**: requires a Baidu AK (`baidu_ak` or `GPX_CLI_BAIDU_AK`). `--offline` refuses BD-09. Baidu's service does not convert to GPS.
+- **Hong Kong, Macau, Taiwan**: treated as WGS84 by default. The Hong Kong exclusion stays south of Futian, and the Macau exclusion stays south of Gongbei. Sha Tau Kok, Kinmen and Matsu sit on fuzzy borders; use `--mask-bbox` and `--exclude-bbox`. `--mask-bbox` drops the default HMT exclusions. `--force-mask` ignores the default mainland rectangle and default HMT exclusions, but still honors `--mask-bbox` and `--exclude-bbox`. The GCJ-02 formula remains the identity outside the community China rectangle.
+- **BD-09**: requires a Baidu AK (`baidu_ak` or `GPX_CLI_BAIDU_AK`). `--offline` refuses BD-09. Baidu's service does not convert to GPS. Each request sends at most 100 points, so a long track or `batch -- crs --from bd09` multiplies request count. Selected coordinates are sent to Baidu.
 - **Legal**: surveying law and GB 20263 constrain surveying work and public map publication. `crs` only rewrites local file numbers, and BD-09 conversion calls Baidu. Follow the laws and Baidu terms that apply to your use.
 
 ```bash

@@ -16,6 +16,8 @@ All notable changes to this repository are recorded here. The format follows [Ke
 
 ### Fixed
 
+- Default `crs` exclusions no longer skip mainland points at Futian or Gongbei. `--mask-bbox` drops the default Hong Kong / Macau / Taiwan exclusions, and `--force-mask` still honors `--exclude-bbox`.
+- Baidu geoconv errors no longer include the AK.
 - GeoJSON export writes waypoints without elevation as 2D Points and omits `ele`, and keeps a real `0` elevation.
 - GeoJSON `distance_km` is the distance along each Feature, starting at `0`, instead of the whole-file cumulative distance.
 - GPX input whose root element is not `gpx` is rejected instead of being loaded as an empty file. `export` and `batch` now fail on such files rather than writing an empty GPX or GeoJSON FeatureCollection.

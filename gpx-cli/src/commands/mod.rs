@@ -93,7 +93,7 @@ pub enum Commands {
     /// Export GPX (default) or GeoJSON with selective extension stripping (`--no-time`, `--no-hr`, etc.).
     Export(edit::ExportArgs),
 
-    /// Convert coordinates between WGS84 and GCJ-02. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`.
+    /// Convert coordinates among WGS84, GCJ-02 and BD-09. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`.
     Crs(crs_cmd::CrsArgs),
 
     /// Show, initialize, or locate `gpx-cli` configuration.
