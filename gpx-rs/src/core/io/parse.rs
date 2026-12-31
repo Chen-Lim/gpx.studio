@@ -264,7 +264,12 @@ fn apply_text(
                     }
                 }
                 Some(GPXElement::Waypoint(wpt)) => {
-                    wpt.ele = e.parse().unwrap_or_default();
+                    if let Ok(ele) = e.parse::<f64>()
+                        && ele.is_finite()
+                    {
+                        wpt.ele = ele;
+                        wpt.has_ele = true;
+                    }
                 }
                 _ => (),
             }
@@ -809,6 +814,7 @@ mod tests {
         assert_eq!(wpt.name, None);
         assert_eq!(wpt.desc, None);
         assert_eq!(wpt.ele, 3.0);
+        assert!(wpt.has_ele);
         assert_eq!(wpt.cmt.as_deref(), Some("&"));
         assert_eq!(gpx.trk[0].info.name.as_deref(), Some("t & u"));
         assert_eq!(gpx.trk[0].trkseg[0][0].ele, 4.0);
@@ -844,8 +850,12 @@ mod tests {
         assert_eq!(wpt.len(), 3);
         assert_eq!(wpt[0].coordinates.lat, 50.0);
         assert_eq!(wpt[0].name, None);
+        assert!(!wpt[0].has_ele);
+        assert_eq!(wpt[0].ele, 0.0);
         assert_eq!(wpt[1].name.as_deref(), Some("with children"));
+        assert!(!wpt[1].has_ele);
         assert_eq!(wpt[2].coordinates.lng, 4.2);
+        assert!(!wpt[2].has_ele);
 
         assert_eq!(gpx.trk.len(), 1);
         let trk = &gpx.trk[0];
@@ -1258,6 +1268,8 @@ mod tests {
         let wpt = &gpx.wpt[0];
         assert_eq!(wpt.coordinates.lat, 50.7836710064975);
         assert_eq!(wpt.coordinates.lng, 4.410764082658738);
+        assert!(wpt.has_ele);
+        assert_eq!(wpt.ele, 122.0);
         assert!(wpt.name.as_ref().is_some_and(|n| n == "waypoint name"));
         assert!(wpt.cmt.as_ref().is_some_and(|c| c == "waypoint comment"));
         assert!(
@@ -1282,6 +1294,28 @@ mod tests {
         let data = r#"<gpx><wpt lat="1" lon="2"><time>2024-05-01T06:10:00Z</time></wpt></gpx>"#;
         let gpx = parse(data.as_bytes(), &mut Default::default()).unwrap();
         assert_eq!(gpx.wpt[0].time, Some(1714543800000));
+        assert!(!gpx.wpt[0].has_ele);
+    }
+
+    #[test]
+    fn test_parse_waypoint_missing_and_zero_elevation() {
+        let data = r#"<gpx>
+            <wpt lat="1" lon="2"></wpt>
+            <wpt lat="1" lon="2"><ele>0.0</ele></wpt>
+            <wpt lat="1" lon="2"><ele>12.5</ele></wpt>
+            <wpt lat="1" lon="2"><ele></ele></wpt>
+        </gpx>"#;
+        let gpx = parse(data.as_bytes(), &mut Default::default()).unwrap();
+        let wpt: Vec<_> = gpx.wpt.iter().collect();
+        assert_eq!(wpt.len(), 4);
+        assert!(!wpt[0].has_ele);
+        assert_eq!(wpt[0].ele, 0.0);
+        assert!(wpt[1].has_ele);
+        assert_eq!(wpt[1].ele, 0.0);
+        assert!(wpt[2].has_ele);
+        assert_eq!(wpt[2].ele, 12.5);
+        assert!(!wpt[3].has_ele);
+        assert_eq!(wpt[3].ele, 0.0);
     }
 
     #[test]

@@ -174,6 +174,8 @@ gpx-cli export track.gpx --output-format geojson --no-hr -o -
 
 `--output-format geojson` cannot be combined with `--in-place`. A `.geojson` output path without `--output-format` still writes GPX.
 
+Each track segment, route, and waypoint is its own Feature. Coordinates are `[lon, lat]`, or `[lon, lat, ele]` when that geometry has a real elevation on every point. A waypoint without `<ele>` is written as a 2D Point and has no `ele` property; a real `<ele>0</ele>` stays `0`. `distance_km` is the distance along that Feature and starts at `0` on its first point.
+
 Input must be a GPX document whose root element is `gpx`. HTML, other XML, or a file with no GPX root fails with exit code `2` instead of being treated as an empty track.
 
 ### Directory Batch Processing
@@ -187,7 +189,7 @@ gpx-cli batch --in-dir ./week --out-dir ./out -- info
 
 `--in-dir` and `--out-dir` are required. Put the inner command after `--`. Batch injects each file path and writes `--out-dir/<original-name>`. GeoJSON runs write `<stem>.geojson`; `info` / `stats` write `<stem>.info.json` / `<stem>.stats.json`.
 
-Only the top level of `--in-dir` is scanned, and only `.gpx` files (extension case-insensitive) are processed. Inner commands must not pass an input path, `-o`/`--output`, `--in-place`, or pipeline `-i`. `merge`, `split`, `extract`, `route`, `region`, `config`, `elevation sample`, and nested `batch` are rejected. A file failure is recorded and the rest of the directory still runs; any failure makes the process exit `1`. An empty GPX directory exits `2`.
+Only the top level of `--in-dir` is scanned, and only `.gpx` files (extension case-insensitive) are processed. `--in-dir` and `--out-dir` must resolve to different directories; batch also refuses any output path that is the corresponding source file, and exits `2` in those cases. Inner commands must not pass an input path, `-o`/`--output`, `--in-place`, or pipeline `-i`. `merge`, `split`, `extract`, `route`, `region`, `config`, `elevation sample`, and nested `batch` are rejected. A file failure is recorded and the rest of the directory still runs; any failure makes the process exit `1` and writes the error envelope, including the run summary, to stderr. Non-UTF-8 `.gpx` names and broken `.gpx` symlinks are recorded as failures. An empty GPX directory exits `2`.
 
 ## Command Reference
 
@@ -266,7 +268,7 @@ Generate a default config with `gpx-cli config init`. Supported environment over
 - When a mutating command writes GPX to stdout (`-o -` or omitted `-o`), stdout contains **pure GPX XML** so commands can be piped cleanly. `export --output-format geojson` writes **pure GeoJSON** to stdout the same way.
 - JSON envelopes:
   - Success (stdout): `{ "ok": true, "data": { ... } }`
-  - Error (stderr): `{ "ok": false, "error": { "code": "...", "message": "...", "exit_code": N } }`
+  - Error (stderr): `{ "ok": false, "error": { "code": "...", "message": "...", "exit_code": N } }`. A failed `batch` also includes the run summary in `data`.
 
 | Exit Code | Meaning |
 | :---: | :--- |

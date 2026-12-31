@@ -4,7 +4,8 @@
 //! A one-point segment or route, and each waypoint, becomes a `Point` Feature. Coordinates are
 //! `[lon, lat]`, or `[lon, lat, ele]` when every point of that geometry has a real elevation.
 //! Property arrays are aligned with the coordinates: a field that is missing on every point is
-//! omitted, and a missing value on one point is `null`.
+//! omitted, and a missing value on one point is `null`. `distance_km` is the distance along that
+//! Feature, starting at 0 on its first point.
 
 use chrono::{DateTime, SecondsFormat};
 use gpx_engine::api::{commands as gpx_cmd, queries};
@@ -168,10 +169,12 @@ fn line_feature(
         properties.insert("name".to_owned(), json!(name));
     }
 
+    // Statistics distances are cumulative over the whole selection; each Feature starts at 0.
+    let origin = buffers.distance_km[start];
     insert_array(
         &mut properties,
         "distance_km",
-        (start..end).map(|i| finite_or_null(buffers.distance_km[i])),
+        (start..end).map(|i| segment_distance(origin, buffers.distance_km[i])),
         true,
     );
     insert_array(
@@ -254,6 +257,14 @@ fn finite_or_null(value: f64) -> Value {
     }
 }
 
+fn segment_distance(origin: f64, value: f64) -> Value {
+    if origin.is_finite() && value.is_finite() {
+        json!(value - origin)
+    } else {
+        finite_or_null(value)
+    }
+}
+
 fn insert_sensor_array(
     properties: &mut Map<String, Value>,
     key: &str,
@@ -306,7 +317,7 @@ fn insert_array(
 }
 
 fn waypoint_feature(wpt: &Waypoint, options: ExportOptions) -> Value {
-    let ele = wpt.ele.is_finite().then_some(wpt.ele);
+    let ele = (wpt.has_ele && wpt.ele.is_finite()).then_some(wpt.ele);
     let mut properties = Map::new();
     properties.insert("kind".to_owned(), json!("waypoint"));
     if let Some(name) = wpt.name.as_deref().filter(|n| !n.is_empty()) {
@@ -401,6 +412,65 @@ mod tests {
         let times = features[0]["properties"]["time"].as_array().unwrap();
         assert_eq!(times.len(), first_len);
         assert_eq!(times[0], "2023-12-31T23:00:00.000Z");
+        for feature in features {
+            let dist = feature["properties"]["distance_km"].as_array().unwrap();
+            let coords = feature["geometry"]["coordinates"].as_array().unwrap();
+            assert_eq!(dist.len(), coords.len());
+            assert_eq!(dist[0], 0.0);
+            let last = dist.last().unwrap().as_f64().unwrap();
+            assert!(last > 0.0);
+            for pair in dist.windows(2) {
+                assert!(pair[1].as_f64().unwrap() + 1e-12 >= pair[0].as_f64().unwrap());
+            }
+        }
+        // Later segments used to keep the whole-file cumulative start (0.3946, 0.9980, 1.5774).
+        assert_eq!(features[1]["properties"]["distance_km"][0], 0.0);
+        assert_eq!(features[2]["properties"]["distance_km"][0], 0.0);
+        assert_eq!(features[3]["properties"]["distance_km"][0], 0.0);
+    }
+
+    #[test]
+    fn test_route_then_track_distance_is_per_feature() {
+        let gpx = br#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <rte><name>first</name>
+    <rtept lat="50.7900" lon="4.4000"><ele>10.0</ele></rtept>
+    <rtept lat="50.7910" lon="4.4010"><ele>11.0</ele></rtept>
+  </rte>
+  <trk><name>second</name><trkseg>
+    <trkpt lat="50.8000" lon="4.4100"><ele>12.0</ele></trkpt>
+    <trkpt lat="50.8010" lon="4.4110"><ele>13.0</ele></trkpt>
+  </trkseg></trk>
+</gpx>
+"#;
+        let (mut engine, file_id) =
+            crate::commands::io::load_single_file_from_bytes(gpx, "mixed").unwrap();
+        let bytes = export_geojson(&mut engine, file_id, ExportOptions::ALL).unwrap();
+        let geojson: Value = serde_json::from_slice(&bytes).unwrap();
+        let features = features(&geojson);
+        assert_eq!(features.len(), 2);
+        assert_eq!(features[0]["properties"]["kind"], "route");
+        assert_eq!(features[1]["properties"]["kind"], "track");
+        assert_eq!(features[0]["properties"]["distance_km"][0], 0.0);
+        assert_eq!(features[1]["properties"]["distance_km"][0], 0.0);
+        let route_end = features[0]["properties"]["distance_km"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        let track_end = features[1]["properties"]["distance_km"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        assert!(route_end > 0.0);
+        assert!(track_end > 0.0);
+        // The track is not continuing from the route's end plus the gap between them.
+        assert!(track_end < route_end + 1.0);
     }
 
     #[test]
@@ -428,6 +498,44 @@ mod tests {
         let coords = point["geometry"]["coordinates"].as_array().unwrap();
         assert_eq!(coords.len(), 3);
         assert!((coords[2].as_f64().unwrap() - 122.0).abs() < 1e-9);
+        assert_eq!(point["properties"]["ele"][0], 122.0);
+    }
+
+    #[test]
+    fn test_waypoint_missing_elevation_is_2d_and_omits_ele() {
+        let gpx = br#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="50.7900" lon="4.4000"><name>missing</name></wpt>
+  <wpt lat="50.7901" lon="4.4001"><ele>0.0</ele><name>sea</name></wpt>
+  <wpt lat="50.7902" lon="4.4002"><ele>12.5</ele><name>hill</name></wpt>
+</gpx>
+"#;
+        let (mut engine, file_id) =
+            crate::commands::io::load_single_file_from_bytes(gpx, "waypoints").unwrap();
+        let bytes = export_geojson(&mut engine, file_id, ExportOptions::ALL).unwrap();
+        let geojson: Value = serde_json::from_slice(&bytes).unwrap();
+        let features = features(&geojson);
+        assert_eq!(features.len(), 3);
+
+        let missing = &features[0];
+        assert_eq!(missing["properties"]["kind"], "waypoint");
+        assert_eq!(missing["properties"]["name"], "missing");
+        assert!(missing["properties"].get("ele").is_none());
+        assert_eq!(
+            missing["geometry"]["coordinates"].as_array().unwrap().len(),
+            2
+        );
+
+        let sea = &features[1];
+        assert_eq!(sea["properties"]["name"], "sea");
+        assert_eq!(sea["properties"]["ele"][0], 0.0);
+        let sea_coords = sea["geometry"]["coordinates"].as_array().unwrap();
+        assert_eq!(sea_coords.len(), 3);
+        assert_eq!(sea_coords[2], 0.0);
+
+        let hill = &features[2];
+        assert_eq!(hill["properties"]["ele"][0], 12.5);
+        assert_eq!(hill["geometry"]["coordinates"].as_array().unwrap().len(), 3);
     }
 
     #[test]

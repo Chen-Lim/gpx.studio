@@ -13,6 +13,12 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - `gpx-cli export --output-format geojson` writes a GeoJSON FeatureCollection with distance, elevation, RFC3339 time, sensors, and OSM tags. GPX remains the default export format. Pipeline `export` steps accept `"format": "geojson"`.
 - `gpx-cli batch --in-dir <dir> --out-dir <dir> -- <command>` repeats one single-file command or pipeline across top-level GPX files, keeps original output names, continues after a file failure, and exits `1` if any file failed.
 
+### Fixed
+
+- GeoJSON export writes waypoints without elevation as 2D Points and omits `ele`, and keeps a real `0` elevation.
+- GeoJSON `distance_km` is the distance along each Feature, starting at `0`, instead of the whole-file cumulative distance.
+- GPX input whose root element is not `gpx` is rejected instead of being loaded as an empty file. `export` and `batch` now fail on such files rather than writing an empty GPX or GeoJSON FeatureCollection.
+
 ### Changed
 
 - Workspace MSRV raised from 1.88 to 1.89 so `rusqlite` 0.44 (bundled SQLite 3.54+) can be used.
@@ -22,7 +28,9 @@ All notable changes to this repository are recorded here. The format follows [Ke
 
 ### Fixed
 
-- GPX input whose root element is not `gpx` is rejected instead of being loaded as an empty file. `export` and `batch` now fail on such files rather than writing an empty GPX or GeoJSON FeatureCollection.
+- `gpx-cli batch` refuses `--in-dir` and `--out-dir` that resolve to the same directory, and refuses any output path that would overwrite its source GPX.
+- A failed `batch` no longer writes `"ok": true` on stdout; the structured summary is attached to the stderr error envelope.
+- `gpx-cli batch` records non-UTF-8 `.gpx` names and broken `.gpx` symlinks as failures instead of skipping them.
 
 ### Security
 

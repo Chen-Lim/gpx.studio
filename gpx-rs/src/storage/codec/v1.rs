@@ -299,6 +299,8 @@ impl From<Waypoint1> for Waypoint {
                 lat: waypoint.lat,
             },
             ele: waypoint.ele,
+            // Version 1 stored every elevation and had no presence field.
+            has_ele: true,
             time: waypoint.time,
             name: waypoint.name,
             cmt: waypoint.cmt,

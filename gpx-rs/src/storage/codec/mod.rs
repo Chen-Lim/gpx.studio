@@ -283,6 +283,7 @@ mod tests {
                 lat: 51.5,
             },
             ele: 321.0,
+            has_ele: true,
             time: Some(1_700_000_000_000),
             name: Some("summit".into()),
             cmt: Some("comment".into()),
@@ -362,6 +363,8 @@ mod tests {
                 waypoint(),
                 Waypoint {
                     id: crate::WaypointId(id(8)),
+                    // Version 1 stored every elevation as present.
+                    has_ele: true,
                     ..Default::default()
                 },
             ],

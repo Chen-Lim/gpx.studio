@@ -8,6 +8,7 @@ use clap::ValueEnum;
 use gpx_engine::LngLat;
 use gpx_engine::api::dto::{RouteAttributes, RouteCategory};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 /// Semantic exit codes returned by `gpx-cli`.
@@ -44,6 +45,11 @@ pub enum CliError {
 
     #[error("routing/matching error: {0}")]
     Routing(String),
+
+    /// A command finished with a structured failure payload (for example a batch
+    /// that processed some files and then exited 1).
+    #[error("{message}")]
+    Failed { message: String, details: Value },
 }
 
 impl CliError {
@@ -56,6 +62,7 @@ impl CliError {
             CliError::OfflineDataMissing(_) => exit_code::OFFLINE_DATA_MISSING,
             CliError::Network(_) => exit_code::NETWORK,
             CliError::Routing(_) => exit_code::ROUTING,
+            CliError::Failed { .. } => exit_code::GENERAL,
         }
     }
 
@@ -68,6 +75,15 @@ impl CliError {
             CliError::OfflineDataMissing(_) => "offline_data_missing",
             CliError::Network(_) => "network_error",
             CliError::Routing(_) => "routing_error",
+            CliError::Failed { .. } => "general_error",
+        }
+    }
+
+    /// Optional structured payload attached to a failed command.
+    pub fn details(&self) -> Option<&Value> {
+        match self {
+            CliError::Failed { details, .. } => Some(details),
+            _ => None,
         }
     }
 }
