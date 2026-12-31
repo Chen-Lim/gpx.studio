@@ -67,6 +67,8 @@ struct SuccessEnvelope<'a, T: Serialize> {
 struct ErrorEnvelope<'a> {
     ok: bool,
     error: ErrorBody<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<&'a serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -113,6 +115,7 @@ pub fn print_error(mode: OutputMode, err: &CliError) {
                 message: err.to_string(),
                 exit_code: err.exit_code(),
             },
+            data: err.details(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&envelope) {
             let _ = writeln!(stderr, "{json}");

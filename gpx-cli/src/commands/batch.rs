@@ -342,13 +342,20 @@ pub fn run_batch(args: BatchArgs, config: &Config, output: OutputMode) -> CliRes
         succeeded,
         failures,
     };
-    print_result(output, &summary, || format_batch_summary(&summary))?;
     if summary.failed > 0 {
-        return Err(CliError::General(format!(
-            "batch completed with {} failure(s)",
-            summary.failed
-        )));
+        let details = serde_json::to_value(&summary).map_err(|e| {
+            CliError::General(format!("failed to serialize batch failure summary: {e}"))
+        })?;
+        return Err(CliError::Failed {
+            message: format!(
+                "{}\nbatch completed with {} failure(s)",
+                format_batch_summary(&summary),
+                summary.failed
+            ),
+            details,
+        });
     }
+    print_result(output, &summary, || format_batch_summary(&summary))?;
     Ok(())
 }
 

@@ -1059,9 +1059,14 @@ fn test_e2e_batch_directory_simplify_failure_pipeline_and_geojson() {
         .assert()
         .code(exit_code::GENERAL)
         .get_output()
-        .stdout
         .clone();
-    let mixed_json: Value = serde_json::from_slice(&mixed_res).unwrap();
+    assert!(
+        mixed_res.stdout.is_empty(),
+        "failed batch must not write a success envelope to stdout: {}",
+        String::from_utf8_lossy(&mixed_res.stdout)
+    );
+    let mixed_json: Value = serde_json::from_slice(&mixed_res.stderr).unwrap();
+    assert_eq!(mixed_json["ok"], false);
     assert_eq!(mixed_json["data"]["ok"], 1);
     assert_eq!(mixed_json["data"]["failed"], 1);
     assert!(mixed_out.join("good.gpx").exists());
