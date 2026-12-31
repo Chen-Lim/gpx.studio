@@ -25,6 +25,12 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - Engine comments and `.vscode` settings no longer describe the removed web / wasm / Tauri editor.
 - README states that an older default toolchain cannot build edition 2024, and that this workspace currently needs Rust 1.89.
 
+### Fixed
+
+- `gpx-cli batch` refuses `--in-dir` and `--out-dir` that resolve to the same directory, and refuses any output path that would overwrite its source GPX.
+- A failed `batch` no longer writes `"ok": true` on stdout; the structured summary is attached to the stderr error envelope.
+- `gpx-cli batch` records non-UTF-8 `.gpx` names and broken `.gpx` symlinks as failures instead of skipping them.
+
 ### Security
 
 - Removed the `deny.toml` ignore for `RUSTSEC-2026-0459` after the `rusqlite` upgrade.

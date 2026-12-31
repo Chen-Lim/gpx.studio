@@ -1059,9 +1059,14 @@ fn test_e2e_batch_directory_simplify_failure_pipeline_and_geojson() {
         .assert()
         .code(exit_code::GENERAL)
         .get_output()
-        .stdout
         .clone();
-    let mixed_json: Value = serde_json::from_slice(&mixed_res).unwrap();
+    assert!(
+        mixed_res.stdout.is_empty(),
+        "failed batch must not write a success envelope to stdout: {}",
+        String::from_utf8_lossy(&mixed_res.stdout)
+    );
+    let mixed_json: Value = serde_json::from_slice(&mixed_res.stderr).unwrap();
+    assert_eq!(mixed_json["ok"], false);
     assert_eq!(mixed_json["data"]["ok"], 1);
     assert_eq!(mixed_json["data"]["failed"], 1);
     assert!(mixed_out.join("good.gpx").exists());
@@ -1122,6 +1127,69 @@ fn test_e2e_batch_directory_simplify_failure_pipeline_and_geojson() {
     assert_eq!(geojson["type"], "FeatureCollection");
     assert!(geojson["features"][0]["properties"].get("hr").is_none());
     assert!(!geo_out.join("tuesday.gpx").exists());
+}
+
+/// Same `--in-dir` and `--out-dir` must fail before overwriting source GPX.
+#[test]
+fn test_e2e_batch_rejects_same_in_and_out_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let same = dir.path().join("same");
+    fs::create_dir(&same).unwrap();
+    fs::copy(fixture_path("simple.gpx"), same.join("a.gpx")).unwrap();
+    let original = fs::read(same.join("a.gpx")).unwrap();
+
+    gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            same.to_str().unwrap(),
+            "--out-dir",
+            same.to_str().unwrap(),
+            "--",
+            "reverse",
+        ])
+        .assert()
+        .code(exit_code::INVALID_INPUT);
+    assert_eq!(fs::read(same.join("a.gpx")).unwrap(), original);
+}
+
+/// Non-UTF-8 `.gpx` names and broken `.gpx` symlinks must be recorded as failures.
+#[cfg(unix)]
+#[test]
+fn test_e2e_batch_records_non_utf8_names_and_broken_symlinks() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("week");
+    let out_dir = dir.path().join("out");
+    fs::create_dir(&in_dir).unwrap();
+    fs::copy(fixture_path("simple.gpx"), in_dir.join("ok.gpx")).unwrap();
+    fs::write(in_dir.join(OsStr::from_bytes(b"\xff.gpx")), b"<gpx/>").unwrap();
+    std::os::unix::fs::symlink("gone.gpx", in_dir.join("missing.gpx")).unwrap();
+
+    let output = gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            in_dir.to_str().unwrap(),
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--",
+            "reverse",
+        ])
+        .assert()
+        .code(exit_code::GENERAL)
+        .get_output()
+        .clone();
+    assert!(output.stdout.is_empty());
+    let json: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["data"]["ok"], 1);
+    assert_eq!(json["data"]["failed"], 2);
+    assert!(out_dir.join("ok.gpx").exists());
 }
 
 /// Hyphen-leading `--in-dir` / `--out-dir` must still be parsed as paths.

@@ -191,6 +191,7 @@ fn cli_error_detail(err: &CliError) -> &str {
         | CliError::OfflineDataMissing(s)
         | CliError::Network(s)
         | CliError::Routing(s) => s.as_str(),
+        CliError::Failed { message, .. } => message.as_str(),
         CliError::Io(_) => "I/O error",
     }
 }
