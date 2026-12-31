@@ -40,20 +40,23 @@ pub const DEFAULT_CHINA_MASK: CrsBBox = CrsBBox {
     north: 55.8271,
 };
 
-/// Hong Kong SAR. Covers the East Rail sample, including Lo Wu.
+/// Hong Kong SAR. North edge stays south of Futian (about 22.541 N) and still covers the
+/// East Rail sample, including Lo Wu (22.528 N). Sha Tau Kok sits on the fuzzy border and
+/// is left to `--mask-bbox` / `--exclude-bbox`.
 pub const HONG_KONG_EXCLUSION: CrsBBox = CrsBBox {
     west: 113.825,
     south: 22.143,
     east: 114.442,
-    north: 22.562,
+    north: 22.535,
 };
 
-/// Macau, including the peninsula, Taipa and Coloane.
+/// Macau, including the peninsula, Taipa and Coloane. North edge stays south of Gongbei
+/// (about 22.216 N) so the Zhuhai port converts by default.
 pub const MACAU_EXCLUSION: CrsBBox = CrsBBox {
     west: 113.528,
     south: 22.076,
     east: 113.610,
-    north: 22.217,
+    north: 22.212,
 };
 
 /// Taiwan main island and Penghu. Kinmen and Matsu sit on the Fujian coast and are left to
@@ -260,6 +263,10 @@ mod tests {
         assert!(!mask.should_convert(121.5654, 25.0330));
         // Beijing.
         assert!(mask.should_convert(116.397428, 39.90923));
+        // Shenzhen Futian is mainland and must convert by default.
+        assert!(mask.should_convert(114.0514, 22.5408));
+        // Zhuhai Gongbei is mainland and must convert by default.
+        assert!(mask.should_convert(113.549, 22.216));
         // Tokyo is outside the China rectangle.
         assert!(!mask.should_convert(139.767, 35.681));
     }
