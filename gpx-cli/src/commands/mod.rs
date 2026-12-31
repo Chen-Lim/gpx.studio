@@ -2,6 +2,7 @@
 
 pub mod batch;
 pub mod config_cmd;
+pub mod crs_cmd;
 pub mod edit;
 pub mod elevation_cmd;
 pub mod inspect;
@@ -92,6 +93,9 @@ pub enum Commands {
     /// Export GPX (default) or GeoJSON with selective extension stripping (`--no-time`, `--no-hr`, etc.).
     Export(edit::ExportArgs),
 
+    /// Convert coordinates among WGS84, GCJ-02 and BD-09. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`.
+    Crs(crs_cmd::CrsArgs),
+
     /// Show, initialize, or locate `gpx-cli` configuration.
     Config(config_cmd::ConfigArgs),
 
@@ -127,6 +131,7 @@ pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult
         Commands::Smooth(args) => edit::run_smooth(args, output),
         Commands::InsertAnchor(args) => edit::run_insert_anchor(args, output),
         Commands::Export(args) => edit::run_export(args, output),
+        Commands::Crs(args) => crs_cmd::run_crs(args, config, output),
         Commands::Config(args) => config_cmd::run_config(args, config, output),
         Commands::Pipeline(args) => pipeline::run_pipeline(args, config, output),
         Commands::Batch(args) => batch::run_batch(args, config, output),
@@ -934,6 +939,33 @@ mod tests {
     }
 
     #[test]
+    fn test_pipeline_crs_converts_beijing_and_skips_hong_kong() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("mixed.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0"?><gpx version="1.1" creator="t">
+              <trk><trkseg>
+                <trkpt lat="39.90923" lon="116.397428"/>
+                <trkpt lat="22.5281800" lon="114.1135146"/>
+              </trkseg></trk>
+            </gpx>"#,
+        )
+        .unwrap();
+        let (mut engine, file_id) = load_single_file(&input.display().to_string()).unwrap();
+        let spec: PipelineSpec = serde_json::from_value(serde_json::json!({
+            "input": input.display().to_string(),
+            "steps": [{ "op": "crs", "from": "wgs84", "to": "gcj02" }]
+        }))
+        .unwrap();
+        execute_pipeline_steps(&mut engine, file_id, &spec.steps, &Config::default()).unwrap();
+        let lng = queries::lng(&engine);
+        let lat = queries::lat(&engine);
+        assert!((lng[0] - 116.397428).abs() > 1e-6);
+        assert_eq!((lng[1], lat[1]), (114.1135146, 22.5281800));
+    }
+
+    #[test]
     fn test_clap_cli_integrity_and_aliases() {
         use clap::{CommandFactory, Parser};
 
@@ -1011,6 +1043,28 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(parsed_anchor.command, Commands::InsertAnchor(_)));
+
+        let parsed_crs = TestCli::try_parse_from([
+            "gpx-cli",
+            "crs",
+            "in.gpx",
+            "--from",
+            "gcj02",
+            "--to",
+            "wgs84",
+            "--mask-bbox",
+            "113.75,22.45,114.65,22.90",
+            "--exclude-bbox",
+            "114.00,22.45,114.45,22.56",
+            "-o",
+            "out.gpx",
+        ])
+        .unwrap();
+        assert!(matches!(parsed_crs.command, Commands::Crs(_)));
+        assert!(
+            TestCli::try_parse_from(["gpx-cli", "crs", "in.gpx", "--to", "wgs84"]).is_err(),
+            "crs requires --from"
+        );
 
         let parsed_export_default =
             TestCli::try_parse_from(["gpx-cli", "export", "in.gpx", "-o", "out.gpx"]).unwrap();

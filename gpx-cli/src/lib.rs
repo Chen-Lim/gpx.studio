@@ -1,5 +1,6 @@
 //! `gpx-cli`: Pure-Rust GIS CLI library wrapping `gpx-engine`.
 
+pub mod baidu;
 pub mod commands;
 pub mod config;
 pub mod dem;
