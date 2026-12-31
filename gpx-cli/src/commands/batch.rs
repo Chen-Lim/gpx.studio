@@ -1,6 +1,7 @@
 //! Directory batch processing: collect top-level GPX inputs and replay one inner command.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,13 @@ pub struct BatchInput {
     pub file_name: String,
 }
 
+/// Top-level GPX inputs plus directory entries that look like GPX but cannot be processed.
+#[derive(Debug, Clone)]
+pub struct CollectedBatchInputs {
+    pub inputs: Vec<BatchInput>,
+    pub failures: Vec<BatchFailure>,
+}
+
 /// Arguments for `gpx-cli batch`.
 #[derive(Debug, Args)]
 pub struct BatchArgs {
@@ -82,8 +90,9 @@ struct BatchSuccess {
     output: String,
 }
 
-#[derive(Debug, Serialize)]
-struct BatchFailure {
+/// One batch input that could not be processed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchFailure {
     path: String,
     code: String,
     message: String,
@@ -101,10 +110,23 @@ struct BatchRunSummary {
 
 /// Returns true when `name` has a `.gpx` extension, ignoring ASCII case.
 pub fn is_gpx_file_name(name: &str) -> bool {
+    is_gpx_os_name(OsStr::new(name))
+}
+
+fn is_gpx_os_name(name: &OsStr) -> bool {
     Path::new(name)
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gpx"))
+}
+
+fn batch_failure_from_error(path: &Path, err: &CliError) -> BatchFailure {
+    BatchFailure {
+        path: path.display().to_string(),
+        code: err.code().to_owned(),
+        message: err.to_string(),
+        exit_code: err.exit_code(),
+    }
 }
 
 /// File stem used for sidecar JSON names (`track.GPX` → `track`).
@@ -131,9 +153,11 @@ pub fn batch_output_file_name(input_file_name: &str, kind: BatchOutputKind) -> S
 
 /// Collects top-level `.gpx` files in `in_dir`, sorted by file name.
 ///
-/// Subdirectories and non-GPX files are skipped. An empty match is invalid input
-/// (exit code 2).
-pub fn collect_batch_inputs(in_dir: &Path) -> CliResult<Vec<BatchInput>> {
+/// Subdirectories and non-GPX files are skipped. Non-UTF-8 `.gpx` names and
+/// broken `.gpx` symlinks are recorded as failures instead of being dropped.
+/// A directory with neither processable GPX files nor such failures is invalid
+/// input (exit code 2).
+pub fn collect_batch_inputs(in_dir: &Path) -> CliResult<CollectedBatchInputs> {
     if !in_dir.exists() {
         return Err(CliError::FileError(format!(
             "batch input directory '{}' does not exist",
@@ -155,6 +179,7 @@ pub fn collect_batch_inputs(in_dir: &Path) -> CliResult<Vec<BatchInput>> {
     })?;
 
     let mut inputs = Vec::new();
+    let mut failures = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| {
             CliError::FileError(format!(
@@ -163,32 +188,60 @@ pub fn collect_batch_inputs(in_dir: &Path) -> CliResult<Vec<BatchInput>> {
             ))
         })?;
         let path = entry.path();
-        if !path.is_file() {
+        let file_name_os = entry.file_name();
+        if !is_gpx_os_name(&file_name_os) {
             continue;
         }
-        let Some(file_name) = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(ToOwned::to_owned)
-        else {
+
+        let file_type = entry.file_type().map_err(|e| {
+            CliError::FileError(format!("failed to inspect '{}': {e}", path.display()))
+        })?;
+        if file_type.is_dir() {
+            continue;
+        }
+        if file_type.is_symlink() {
+            match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    failures.push(batch_failure_from_error(
+                        &path,
+                        &CliError::FileError(format!(
+                            "broken GPX symlink '{}': {e}",
+                            path.display()
+                        )),
+                    ));
+                    continue;
+                }
+            }
+        } else if !file_type.is_file() {
+            continue;
+        }
+
+        let Some(file_name) = file_name_os.to_str().map(ToOwned::to_owned) else {
+            failures.push(batch_failure_from_error(
+                &path,
+                &CliError::InvalidInput(format!(
+                    "GPX file name is not valid UTF-8: '{}'",
+                    path.display()
+                )),
+            ));
             continue;
         };
-        if !is_gpx_file_name(&file_name) {
-            continue;
-        }
         inputs.push(BatchInput { path, file_name });
     }
 
     inputs.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    failures.sort_by(|a, b| a.path.cmp(&b.path));
 
-    if inputs.is_empty() {
+    if inputs.is_empty() && failures.is_empty() {
         return Err(CliError::InvalidInput(format!(
             "no GPX files found in '{}'",
             in_dir.display()
         )));
     }
 
-    Ok(inputs)
+    Ok(CollectedBatchInputs { inputs, failures })
 }
 
 /// Canonical path used to compare directories and files that may not exist yet.
@@ -287,7 +340,8 @@ pub fn run_batch(args: BatchArgs, config: &Config, output: OutputMode) -> CliRes
     } else {
         output_kind_for(&inner)?
     };
-    let inputs = collect_batch_inputs(&args.in_dir)?;
+    let collected = collect_batch_inputs(&args.in_dir)?;
+    let inputs = collected.inputs;
     ensure_unique_batch_outputs(&inputs, output_kind)?;
     ensure_batch_outputs_do_not_overwrite_inputs(
         &args.in_dir,
@@ -309,7 +363,7 @@ pub fn run_batch(args: BatchArgs, config: &Config, output: OutputMode) -> CliRes
     )?;
 
     let mut succeeded = Vec::new();
-    let mut failures = Vec::new();
+    let mut failures = collected.failures;
     for input in &inputs {
         let out_name = batch_output_file_name(&input.file_name, output_kind);
         let out_path = args.out_dir.join(&out_name);
@@ -773,10 +827,111 @@ mod tests {
         fs::write(nested.join("hidden.gpx"), b"<gpx/>").unwrap();
         fs::create_dir(dir.path().join("folder.gpx")).unwrap();
 
-        let inputs = collect_batch_inputs(dir.path()).unwrap();
-        let names: Vec<_> = inputs.iter().map(|i| i.file_name.as_str()).collect();
+        let collected = collect_batch_inputs(dir.path()).unwrap();
+        let names: Vec<_> = collected
+            .inputs
+            .iter()
+            .map(|i| i.file_name.as_str())
+            .collect();
         assert_eq!(names, vec!["A.GPX", "b.gpx"]);
-        assert!(inputs.iter().all(|i| i.path.parent() == Some(dir.path())));
+        assert!(collected.failures.is_empty());
+        assert!(
+            collected
+                .inputs
+                .iter()
+                .all(|i| i.path.parent() == Some(dir.path()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_collect_batch_inputs_records_non_utf8_names_and_broken_symlinks() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("ok.gpx"), b"<gpx/>").unwrap();
+        let non_utf8 = OsStr::from_bytes(b"\xff.gpx");
+        fs::write(dir.path().join(non_utf8), b"<gpx/>").unwrap();
+        std::os::unix::fs::symlink("does-not-exist.gpx", dir.path().join("missing.gpx")).unwrap();
+
+        let collected = collect_batch_inputs(dir.path()).unwrap();
+        let names: Vec<_> = collected
+            .inputs
+            .iter()
+            .map(|i| i.file_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["ok.gpx"]);
+        assert_eq!(collected.failures.len(), 2);
+        assert!(
+            collected
+                .failures
+                .iter()
+                .any(|failure| failure.message.contains("not valid UTF-8"))
+        );
+        assert!(
+            collected
+                .failures
+                .iter()
+                .any(|failure| failure.message.contains("broken GPX symlink"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_batch_fails_when_directory_only_has_unreadable_gpx_entries() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let in_dir = dir.path().join("in");
+        let out_dir = dir.path().join("out");
+        fs::create_dir(&in_dir).unwrap();
+        fs::write(in_dir.join(OsStr::from_bytes(b"\xff.gpx")), b"<gpx/>").unwrap();
+        std::os::unix::fs::symlink("gone.gpx", in_dir.join("missing.gpx")).unwrap();
+
+        let err = run_batch(
+            BatchArgs {
+                in_dir,
+                out_dir,
+                command: vec!["info".into()],
+            },
+            &Config::default(),
+            OutputMode::Text,
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        let details = err.details().expect("batch failure details");
+        assert_eq!(details["failed"], 2);
+        assert_eq!(details["ok"], 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_batch_continues_after_non_utf8_name_and_broken_symlink() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let in_dir = dir.path().join("in");
+        let out_dir = dir.path().join("out");
+        fs::create_dir(&in_dir).unwrap();
+        copy_fixture(&in_dir, "simple.gpx", "ok.gpx");
+        fs::write(in_dir.join(OsStr::from_bytes(b"\xff.gpx")), b"<gpx/>").unwrap();
+        std::os::unix::fs::symlink("gone.gpx", in_dir.join("missing.gpx")).unwrap();
+
+        let err = run_batch(
+            BatchArgs {
+                in_dir,
+                out_dir: out_dir.clone(),
+                command: vec!["reverse".into()],
+            },
+            &Config::default(),
+            OutputMode::Text,
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(out_dir.join("ok.gpx").exists());
+        let details = err.details().expect("batch failure details");
+        assert_eq!(details["ok"], 1);
+        assert_eq!(details["failed"], 2);
     }
 
     #[test]

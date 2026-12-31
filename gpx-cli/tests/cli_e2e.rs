@@ -1154,6 +1154,44 @@ fn test_e2e_batch_rejects_same_in_and_out_dir() {
     assert_eq!(fs::read(same.join("a.gpx")).unwrap(), original);
 }
 
+/// Non-UTF-8 `.gpx` names and broken `.gpx` symlinks must be recorded as failures.
+#[cfg(unix)]
+#[test]
+fn test_e2e_batch_records_non_utf8_names_and_broken_symlinks() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("week");
+    let out_dir = dir.path().join("out");
+    fs::create_dir(&in_dir).unwrap();
+    fs::copy(fixture_path("simple.gpx"), in_dir.join("ok.gpx")).unwrap();
+    fs::write(in_dir.join(OsStr::from_bytes(b"\xff.gpx")), b"<gpx/>").unwrap();
+    std::os::unix::fs::symlink("gone.gpx", in_dir.join("missing.gpx")).unwrap();
+
+    let output = gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            in_dir.to_str().unwrap(),
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--",
+            "reverse",
+        ])
+        .assert()
+        .code(exit_code::GENERAL)
+        .get_output()
+        .clone();
+    assert!(output.stdout.is_empty());
+    let json: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["data"]["ok"], 1);
+    assert_eq!(json["data"]["failed"], 2);
+    assert!(out_dir.join("ok.gpx").exists());
+}
+
 /// Hyphen-leading `--in-dir` / `--out-dir` must still be parsed as paths.
 #[test]
 fn test_e2e_batch_hyphen_leading_in_and_out_dirs() {
