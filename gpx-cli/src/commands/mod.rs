@@ -2,6 +2,7 @@
 
 pub mod batch;
 pub mod config_cmd;
+pub mod crs_cmd;
 pub mod edit;
 pub mod elevation_cmd;
 pub mod inspect;
@@ -92,6 +93,9 @@ pub enum Commands {
     /// Export GPX (default) or GeoJSON with selective extension stripping (`--no-time`, `--no-hr`, etc.).
     Export(edit::ExportArgs),
 
+    /// Convert coordinates between WGS84 and GCJ-02. Hong Kong, Macau and Taiwan stay unchanged unless `--force-mask`.
+    Crs(crs_cmd::CrsArgs),
+
     /// Show, initialize, or locate `gpx-cli` configuration.
     Config(config_cmd::ConfigArgs),
 
@@ -127,6 +131,7 @@ pub fn dispatch(cmd: Commands, config: &Config, output: OutputMode) -> CliResult
         Commands::Smooth(args) => edit::run_smooth(args, output),
         Commands::InsertAnchor(args) => edit::run_insert_anchor(args, output),
         Commands::Export(args) => edit::run_export(args, output),
+        Commands::Crs(args) => crs_cmd::run_crs(args, output),
         Commands::Config(args) => config_cmd::run_config(args, config, output),
         Commands::Pipeline(args) => pipeline::run_pipeline(args, config, output),
         Commands::Batch(args) => batch::run_batch(args, config, output),
@@ -1011,6 +1016,28 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(parsed_anchor.command, Commands::InsertAnchor(_)));
+
+        let parsed_crs = TestCli::try_parse_from([
+            "gpx-cli",
+            "crs",
+            "in.gpx",
+            "--from",
+            "gcj02",
+            "--to",
+            "wgs84",
+            "--mask-bbox",
+            "113.75,22.45,114.65,22.90",
+            "--exclude-bbox",
+            "114.00,22.45,114.45,22.56",
+            "-o",
+            "out.gpx",
+        ])
+        .unwrap();
+        assert!(matches!(parsed_crs.command, Commands::Crs(_)));
+        assert!(
+            TestCli::try_parse_from(["gpx-cli", "crs", "in.gpx", "--to", "wgs84"]).is_err(),
+            "crs requires --from"
+        );
 
         let parsed_export_default =
             TestCli::try_parse_from(["gpx-cli", "export", "in.gpx", "-o", "out.gpx"]).unwrap();

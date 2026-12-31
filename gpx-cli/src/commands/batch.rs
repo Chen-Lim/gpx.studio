@@ -612,6 +612,7 @@ fn inner_input_path(cmd: &Commands) -> Option<&str> {
         Commands::Smooth(args) => Some(&args.input),
         Commands::InsertAnchor(args) => Some(&args.input),
         Commands::Export(args) => Some(&args.input),
+        Commands::Crs(args) => Some(&args.input),
         Commands::Elevation(args) => match &args.action {
             ElevationAction::Calibrate { input, .. } => Some(input),
             ElevationAction::Sample { .. } => None,
@@ -648,6 +649,7 @@ fn inner_output_args(cmd: &Commands) -> Option<&OutputArgs> {
         Commands::Smooth(args) => Some(&args.out),
         Commands::InsertAnchor(args) => Some(&args.out),
         Commands::Export(args) => Some(&args.out),
+        Commands::Crs(args) => Some(&args.out),
         Commands::Merge(args) => Some(&args.out),
         Commands::Elevation(args) => match &args.action {
             ElevationAction::Calibrate { out, .. } => Some(out),
