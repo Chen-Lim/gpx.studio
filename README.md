@@ -176,6 +176,8 @@ gpx-cli export track.gpx --output-format geojson --no-hr -o -
 
 Each track segment, route, and waypoint is its own Feature. Coordinates are `[lon, lat]`, or `[lon, lat, ele]` when that geometry has a real elevation on every point. A waypoint without `<ele>` is written as a 2D Point and has no `ele` property; a real `<ele>0</ele>` stays `0`. `distance_km` is the distance along that Feature and starts at `0` on its first point.
 
+Input must be a GPX document whose root element is `gpx`. HTML, other XML, or a file with no GPX root fails with exit code `2` instead of being treated as an empty track.
+
 ### Directory Batch Processing
 
 ```bash

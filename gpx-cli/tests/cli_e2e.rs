@@ -1218,3 +1218,97 @@ fn test_e2e_batch_hyphen_leading_in_and_out_dirs() {
         .success();
     assert!(dir.path().join("-out").join("ride.gpx").exists());
 }
+
+/// A `.gpx` whose root is not GPX must fail instead of exporting an empty file.
+#[test]
+fn test_e2e_non_gpx_root_is_rejected_by_export_and_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let html_gpx = dir.path().join("page.gpx");
+    fs::write(
+        &html_gpx,
+        "<!DOCTYPE html><html><head><title>page</title></head><body><p>not gpx</p></body></html>",
+    )
+    .unwrap();
+    let empty_gpx = dir.path().join("empty.gpx");
+    fs::write(&empty_gpx, r#"<gpx version="1.1"></gpx>"#).unwrap();
+
+    let geojson_out = dir.path().join("page.geojson");
+    let geojson_err = gpx_cli_cmd()
+        .args([
+            "--json",
+            "export",
+            html_gpx.to_str().unwrap(),
+            "--output-format",
+            "geojson",
+            "-o",
+            geojson_out.to_str().unwrap(),
+        ])
+        .assert()
+        .code(exit_code::INVALID_INPUT)
+        .get_output()
+        .stderr
+        .clone();
+    let geojson_json: Value = serde_json::from_slice(&geojson_err).unwrap();
+    assert_eq!(geojson_json["ok"], false);
+    assert_eq!(geojson_json["error"]["code"], "invalid_input");
+    assert!(!geojson_out.exists());
+
+    let gpx_out = dir.path().join("page.out.gpx");
+    gpx_cli_cmd()
+        .args([
+            "export",
+            html_gpx.to_str().unwrap(),
+            "-o",
+            gpx_out.to_str().unwrap(),
+        ])
+        .assert()
+        .code(exit_code::INVALID_INPUT);
+    assert!(!gpx_out.exists());
+
+    gpx_cli_cmd()
+        .args([
+            "export",
+            empty_gpx.to_str().unwrap(),
+            "--output-format",
+            "geojson",
+            "-o",
+            "-",
+        ])
+        .assert()
+        .success();
+
+    let in_dir = dir.path().join("in");
+    let out_dir = dir.path().join("out");
+    fs::create_dir(&in_dir).unwrap();
+    fs::copy(fixture_path("simple.gpx"), in_dir.join("good.gpx")).unwrap();
+    fs::copy(&html_gpx, in_dir.join("page.gpx")).unwrap();
+    let batch_out = gpx_cli_cmd()
+        .args([
+            "--json",
+            "batch",
+            "--in-dir",
+            in_dir.to_str().unwrap(),
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--",
+            "export",
+            "--output-format",
+            "geojson",
+        ])
+        .assert()
+        .code(exit_code::GENERAL)
+        .get_output()
+        .clone();
+    assert!(
+        batch_out.stdout.is_empty(),
+        "failed batch must not write a success envelope to stdout: {}",
+        String::from_utf8_lossy(&batch_out.stdout)
+    );
+    let batch_json: Value = serde_json::from_slice(&batch_out.stderr).unwrap();
+    assert_eq!(batch_json["ok"], false);
+    assert_eq!(batch_json["data"]["ok"], 1);
+    assert_eq!(batch_json["data"]["failed"], 1);
+    assert!(out_dir.join("good.geojson").exists());
+    assert!(!out_dir.join("page.geojson").exists());
+    assert_eq!(batch_json["data"]["failures"][0]["code"], "invalid_input");
+}

@@ -17,6 +17,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 
 - GeoJSON export writes waypoints without elevation as 2D Points and omits `ele`, and keeps a real `0` elevation.
 - GeoJSON `distance_km` is the distance along each Feature, starting at `0`, instead of the whole-file cumulative distance.
+- GPX input whose root element is not `gpx` is rejected instead of being loaded as an empty file. `export` and `batch` now fail on such files rather than writing an empty GPX or GeoJSON FeatureCollection.
 
 ### Changed
 

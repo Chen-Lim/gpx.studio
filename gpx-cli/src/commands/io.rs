@@ -438,3 +438,29 @@ pub fn sanitize_stem(name: &str) -> String {
         trimmed.to_owned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_load_rejects_non_gpx_root() {
+        let err =
+            load_single_file_from_bytes(b"<!DOCTYPE html><html><body>page</body></html>", "page")
+                .unwrap_err();
+        assert!(matches!(err, CliError::InvalidInput(_)));
+        let message = err.to_string();
+        assert!(
+            message.contains("html") || message.contains("gpx"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn test_load_accepts_empty_gpx_document() {
+        let (engine, file_id) =
+            load_single_file_from_bytes(br#"<gpx version="1.1"></gpx>"#, "empty").unwrap();
+        let (points, waypoints) = file_counts(&engine, file_id);
+        assert_eq!((points, waypoints), (0, 0));
+    }
+}

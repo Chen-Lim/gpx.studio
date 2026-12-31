@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::{
     Author, Chunk, File, Link, LngLat, Route, Track, TrackSegment, Trackpoint,
     TrackpointCategories, TrackpointChunk, Waypoint, WaypointChunk, distance,
@@ -6,8 +8,59 @@ use chrono::DateTime;
 use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::events::attributes::{Attribute, Attributes};
+use quick_xml::name::QName;
 use quick_xml::reader::Reader;
 use quick_xml::{Error, XmlVersion};
+
+/// Error returned when GPX bytes cannot be parsed.
+#[derive(Debug)]
+pub enum ParseError {
+    /// The input is not well-formed XML.
+    Xml(Error),
+    /// The document has no root element.
+    MissingRoot,
+    /// The root element is not `gpx`.
+    UnexpectedRoot(String),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Xml(err) => err.fmt(f),
+            Self::MissingRoot => f.write_str("missing GPX root element"),
+            Self::UnexpectedRoot(root) => write!(f, "root element is '{root}', expected 'gpx'"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Xml(err) => Some(err),
+            Self::MissingRoot | Self::UnexpectedRoot(_) => None,
+        }
+    }
+}
+
+impl From<Error> for ParseError {
+    fn from(err: Error) -> Self {
+        Self::Xml(err)
+    }
+}
+
+/// Records the first element as the document root and rejects anything other than `gpx`.
+fn require_gpx_root(seen_root: &mut bool, name: QName<'_>) -> Result<(), ParseError> {
+    if *seen_root {
+        return Ok(());
+    }
+    *seen_root = true;
+    let name = name.as_ref();
+    if name == "gpx" {
+        Ok(())
+    } else {
+        Err(ParseError::UnexpectedRoot(name.to_owned()))
+    }
+}
 
 enum GPXElement {
     Metadata,
@@ -475,7 +528,10 @@ fn interpolate_elevations(points: &mut [Trackpoint], from: &Trackpoint, to: Opti
 
 /// Parses a GPX file. The surface, highway, SAC scale and MTB scale of the trackpoints are stored as codes of
 /// `categories`, which learns the values it does not know yet.
-pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File, Error> {
+///
+/// The document root must be a `gpx` element. Well-formed XML whose root is something else, and
+/// input with no XML root at all, are rejected instead of being treated as an empty file.
+pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File, ParseError> {
     let mut reader = Reader::from_reader(data);
     let mut buf = vec![];
     let mut gpx = File::default();
@@ -488,101 +544,108 @@ pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File,
     let mut rpt_points: Vec<Trackpoint> = vec![];
     // the text of the element at the top of the stack, up to now
     let mut text = String::new();
+    let mut seen_root = false;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => match e.name().as_ref() {
-                "metadata" => stack.push(GPXElement::Metadata),
-                "name" => stack.push(GPXElement::Name),
-                "cmt" => stack.push(GPXElement::Comment),
-                "desc" => stack.push(GPXElement::Description),
-                "src" => stack.push(GPXElement::Source),
-                "author" => stack.push(GPXElement::Author(Author::default())),
-                "link" => stack.push(GPXElement::Link(parse_link(e.attributes()))),
-                "email" => set_email(&mut stack, e.attributes()),
-                "text" => stack.push(GPXElement::Text),
-                "trk" | "rte" => stack.push(GPXElement::Track(Track::default())),
-                "trkseg" => {
-                    stack.push(GPXElement::Segment(TrackSegment::default()));
-                }
-                "trkpt" | "rtept" => {
-                    stack.push(GPXElement::Trackpoint(Trackpoint {
-                        coordinates: parse_coordinates(e.attributes()),
-                        ..Default::default()
-                    }));
-                }
-                "wpt" => {
-                    stack.push(GPXElement::Waypoint(Waypoint {
-                        coordinates: parse_coordinates(e.attributes()),
-                        ..Default::default()
-                    }));
-                }
-                name if is_route_point_extension(name) => {
-                    stack.push(GPXElement::RoutePoint(parse_coordinates(e.attributes())));
-                }
-                "ele" => stack.push(GPXElement::Elevation),
-                "time" => stack.push(GPXElement::Time),
-                e if e.ends_with("atemp") => stack.push(GPXElement::Temperature),
-                e if e.ends_with("hr") => stack.push(GPXElement::Heartrate),
-                e if e.ends_with("cad") => stack.push(GPXElement::Cadence),
-                e if e.ends_with("power") => stack.push(GPXElement::Power),
-                e if e.ends_with("PowerInWatts") => stack.push(GPXElement::Power),
-                "surface" => stack.push(GPXElement::Surface),
-                "highway" => stack.push(GPXElement::Highway),
-                "sac_scale" => stack.push(GPXElement::SacScale),
-                "mtb_scale" => stack.push(GPXElement::MtbScale),
-                "sym" => stack.push(GPXElement::Symbol),
-                "type" => stack.push(GPXElement::Type),
-                e if e.ends_with("color") => stack.push(GPXElement::Color),
-                e if e.ends_with("DisplayColor") => stack.push(GPXElement::DisplayColor),
-                e if e.ends_with("opacity") => stack.push(GPXElement::Opacity),
-                e if e.ends_with("width") => stack.push(GPXElement::Width),
-                _ => (),
-            },
-            // Self-closing points (`<trkpt lat=".." lon=".."/>`), which have no children
-            Ok(Event::Empty(e)) => match e.name().as_ref() {
-                "link" => attach_link(&mut stack, &mut gpx, parse_link(e.attributes())),
-                "email" => set_email(&mut stack, e.attributes()),
-                "trkpt" => {
-                    if let Some(GPXElement::Segment(trkseg)) = stack.last_mut() {
-                        trkpt_chunk.trkpt.push(Trackpoint {
+            Ok(Event::Start(e)) => {
+                require_gpx_root(&mut seen_root, e.name())?;
+                match e.name().as_ref() {
+                    "metadata" => stack.push(GPXElement::Metadata),
+                    "name" => stack.push(GPXElement::Name),
+                    "cmt" => stack.push(GPXElement::Comment),
+                    "desc" => stack.push(GPXElement::Description),
+                    "src" => stack.push(GPXElement::Source),
+                    "author" => stack.push(GPXElement::Author(Author::default())),
+                    "link" => stack.push(GPXElement::Link(parse_link(e.attributes()))),
+                    "email" => set_email(&mut stack, e.attributes()),
+                    "text" => stack.push(GPXElement::Text),
+                    "trk" | "rte" => stack.push(GPXElement::Track(Track::default())),
+                    "trkseg" => {
+                        stack.push(GPXElement::Segment(TrackSegment::default()));
+                    }
+                    "trkpt" | "rtept" => {
+                        stack.push(GPXElement::Trackpoint(Trackpoint {
                             coordinates: parse_coordinates(e.attributes()),
                             ..Default::default()
-                        });
-                        if trkpt_chunk.is_full() {
-                            trkseg.push(std::mem::take(&mut trkpt_chunk));
-                        }
+                        }));
                     }
+                    "wpt" => {
+                        stack.push(GPXElement::Waypoint(Waypoint {
+                            coordinates: parse_coordinates(e.attributes()),
+                            ..Default::default()
+                        }));
+                    }
+                    name if is_route_point_extension(name) => {
+                        stack.push(GPXElement::RoutePoint(parse_coordinates(e.attributes())));
+                    }
+                    "ele" => stack.push(GPXElement::Elevation),
+                    "time" => stack.push(GPXElement::Time),
+                    e if e.ends_with("atemp") => stack.push(GPXElement::Temperature),
+                    e if e.ends_with("hr") => stack.push(GPXElement::Heartrate),
+                    e if e.ends_with("cad") => stack.push(GPXElement::Cadence),
+                    e if e.ends_with("power") => stack.push(GPXElement::Power),
+                    e if e.ends_with("PowerInWatts") => stack.push(GPXElement::Power),
+                    "surface" => stack.push(GPXElement::Surface),
+                    "highway" => stack.push(GPXElement::Highway),
+                    "sac_scale" => stack.push(GPXElement::SacScale),
+                    "mtb_scale" => stack.push(GPXElement::MtbScale),
+                    "sym" => stack.push(GPXElement::Symbol),
+                    "type" => stack.push(GPXElement::Type),
+                    e if e.ends_with("color") => stack.push(GPXElement::Color),
+                    e if e.ends_with("DisplayColor") => stack.push(GPXElement::DisplayColor),
+                    e if e.ends_with("opacity") => stack.push(GPXElement::Opacity),
+                    e if e.ends_with("width") => stack.push(GPXElement::Width),
+                    _ => (),
                 }
-                "rtept" => {
-                    if let Some(GPXElement::Track(_)) = stack.last() {
-                        route.push_route_point(
-                            Trackpoint {
+            }
+            // Self-closing points (`<trkpt lat=".." lon=".."/>`), which have no children
+            Ok(Event::Empty(e)) => {
+                require_gpx_root(&mut seen_root, e.name())?;
+                match e.name().as_ref() {
+                    "link" => attach_link(&mut stack, &mut gpx, parse_link(e.attributes())),
+                    "email" => set_email(&mut stack, e.attributes()),
+                    "trkpt" => {
+                        if let Some(GPXElement::Segment(trkseg)) = stack.last_mut() {
+                            trkpt_chunk.trkpt.push(Trackpoint {
                                 coordinates: parse_coordinates(e.attributes()),
                                 ..Default::default()
-                            },
-                            vec![],
-                        );
+                            });
+                            if trkpt_chunk.is_full() {
+                                trkseg.push(std::mem::take(&mut trkpt_chunk));
+                            }
+                        }
                     }
-                }
-                name if is_route_point_extension(name) => {
-                    if let Some(GPXElement::Trackpoint(_)) = stack.last() {
-                        rpt_points.push(Trackpoint {
+                    "rtept" => {
+                        if let Some(GPXElement::Track(_)) = stack.last() {
+                            route.push_route_point(
+                                Trackpoint {
+                                    coordinates: parse_coordinates(e.attributes()),
+                                    ..Default::default()
+                                },
+                                vec![],
+                            );
+                        }
+                    }
+                    name if is_route_point_extension(name) => {
+                        if let Some(GPXElement::Trackpoint(_)) = stack.last() {
+                            rpt_points.push(Trackpoint {
+                                coordinates: parse_coordinates(e.attributes()),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    "wpt" => {
+                        wpt_chunk.wpt.push(Waypoint {
                             coordinates: parse_coordinates(e.attributes()),
                             ..Default::default()
                         });
+                        if wpt_chunk.is_full() {
+                            gpx.wpt.push(std::mem::take(&mut wpt_chunk));
+                        }
                     }
+                    _ => (),
                 }
-                "wpt" => {
-                    wpt_chunk.wpt.push(Waypoint {
-                        coordinates: parse_coordinates(e.attributes()),
-                        ..Default::default()
-                    });
-                    if wpt_chunk.is_full() {
-                        gpx.wpt.push(std::mem::take(&mut wpt_chunk));
-                    }
-                }
-                _ => (),
-            },
+            }
             Ok(Event::End(e)) => {
                 if holds_text(stack.last()) {
                     let value = std::mem::take(&mut text);
@@ -692,10 +755,13 @@ pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File,
                 }
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
             _ => (),
         }
         buf.clear();
+    }
+    if !seen_root {
+        return Err(ParseError::MissingRoot);
     }
     // A file whose metadata has no name is named after its track or route, if it has only one
     if gpx.info.name.is_empty() {
@@ -1560,5 +1626,57 @@ mod tests {
         assert_eq!(gpx.trk[0].info.width, Some(4.0));
         assert_eq!(gpx.trk[1].info.opacity, Some(0.3));
         assert_eq!(gpx.trk[2].info.opacity, Some(0.3));
+    }
+
+    #[test]
+    fn test_parse_rejects_non_gpx_root() {
+        let html = br#"<!DOCTYPE html><html><head><title>page</title></head><body></body></html>"#;
+        let err = parse(html, &mut Default::default()).unwrap_err();
+        assert!(
+            matches!(err, ParseError::UnexpectedRoot(ref root) if root == "html"),
+            "{err}"
+        );
+
+        let kml = br#"<kml><Document></Document></kml>"#;
+        let err = parse(kml, &mut Default::default()).unwrap_err();
+        assert!(
+            matches!(err, ParseError::UnexpectedRoot(ref root) if root == "kml"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_parse_rejects_input_without_gpx_root() {
+        for data in [
+            b"".as_slice(),
+            b"   \n".as_slice(),
+            br#"{"type":"FeatureCollection","features":[]}"#.as_slice(),
+        ] {
+            let err = parse(data, &mut Default::default()).unwrap_err();
+            assert!(matches!(err, ParseError::MissingRoot), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_parse_accepts_empty_gpx_root() {
+        let file = parse(br#"<gpx version="1.1"></gpx>"#, &mut Default::default()).unwrap();
+        assert!(file.trk.is_empty());
+        assert!(file.rte.is_empty());
+        assert_eq!(file.wpt.len(), 0);
+
+        let self_closing = parse(br#"<gpx version="1.1"/>"#, &mut Default::default()).unwrap();
+        assert!(self_closing.trk.is_empty());
+    }
+
+    #[test]
+    fn test_parse_accepts_gpx_after_xml_declaration_and_comment() {
+        let data = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- exported -->
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1">
+  <trk><trkseg><trkpt lat="1" lon="2"/></trkseg></trk>
+</gpx>"#;
+        let file = parse(data, &mut Default::default()).unwrap();
+        assert_eq!(file.trk.len(), 1);
+        assert_eq!(file.trk[0].trkseg[0].len(), 1);
     }
 }
