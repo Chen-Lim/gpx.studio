@@ -20,6 +20,10 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - Engine comments and `.vscode` settings no longer describe the removed web / wasm / Tauri editor.
 - README states that an older default toolchain cannot build edition 2024, and that this workspace currently needs Rust 1.89.
 
+### Fixed
+
+- GPX input whose root element is not `gpx` is rejected instead of being loaded as an empty file. `export` and `batch` now fail on such files rather than writing an empty GPX or GeoJSON FeatureCollection.
+
 ### Security
 
 - Removed the `deny.toml` ignore for `RUSTSEC-2026-0459` after the `rusqlite` upgrade.

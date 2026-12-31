@@ -174,6 +174,8 @@ gpx-cli export track.gpx --output-format geojson --no-hr -o -
 
 `--output-format geojson` cannot be combined with `--in-place`. A `.geojson` output path without `--output-format` still writes GPX.
 
+Input must be a GPX document whose root element is `gpx`. HTML, other XML, or a file with no GPX root fails with exit code `2` instead of being treated as an empty track.
+
 ### Directory Batch Processing
 
 ```bash
