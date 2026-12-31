@@ -533,6 +533,19 @@ pub fn elevation<H: History>(engine: &mut Engine<H>, ele: &[f64]) -> Outcome {
     edit(engine, Command::Elevation(engine::Elevation { ele }))
 }
 
+/// Converts selected points between WGS84 and GCJ-02, leaving points outside `mask` unchanged.
+pub fn transform_crs<H: History>(
+    engine: &mut Engine<H>,
+    from: engine::LocalCrs,
+    to: engine::LocalCrs,
+    mask: engine::ConversionMask,
+) -> Outcome {
+    edit(
+        engine,
+        Command::TransformCrs(engine::TransformCrs { from, to, mask }),
+    )
+}
+
 /// Removes the trackpoints and/or waypoints of the selection inside (or outside) a rectangle.
 #[allow(clippy::too_many_arguments)]
 pub fn clean<H: History>(

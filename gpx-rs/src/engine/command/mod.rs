@@ -55,6 +55,7 @@ pub enum Command<'a> {
     Elevation(Elevation<'a>),
     Clean(Clean),
     ChangeLoopStart(ChangeLoopStart),
+    TransformCrs(TransformCrs),
 }
 
 impl Apply for Command<'_> {
@@ -92,6 +93,7 @@ impl Apply for Command<'_> {
             Command::Elevation(c) => c.apply(state),
             Command::Clean(c) => c.apply(state),
             Command::ChangeLoopStart(c) => c.apply(state),
+            Command::TransformCrs(c) => c.apply(state),
         }
     }
 }
