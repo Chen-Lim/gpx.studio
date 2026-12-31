@@ -9,6 +9,9 @@ pub struct Waypoint {
     pub id: WaypointId,
     pub coordinates: LngLat,
     pub ele: f64,
+    /// Whether `ele` is a real elevation. Missing or empty GPX `<ele>` is stored as `0.0` with
+    /// this flag false, so a real sea-level `0` stays distinguishable from a missing value.
+    pub has_ele: bool,
     pub time: Option<i64>,
     pub name: Option<String>,
     pub cmt: Option<String>,
@@ -24,6 +27,7 @@ impl Waypoint {
         self.coordinates.lng == other.coordinates.lng
             && self.coordinates.lat == other.coordinates.lat
             && self.ele == other.ele
+            && self.has_ele == other.has_ele
             && self.time == other.time
             && self.name == other.name
             && self.cmt == other.cmt
