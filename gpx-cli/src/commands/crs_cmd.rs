@@ -3,7 +3,7 @@
 use clap::{Args, ValueEnum};
 use gpx_engine::api::{commands as gpx_cmd, queries};
 use gpx_engine::{ConversionMask, CrsBBox, ExportOptions, LocalCrs, gcj02_to_wgs84};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::baidu::{GeoconvModel, geoconv};
@@ -16,7 +16,7 @@ use crate::output::OutputMode;
 use crate::types::{BBox, CliError, CliResult};
 
 /// Coordinate systems accepted by `crs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CrsKind {
     Wgs84,

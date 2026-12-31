@@ -9,6 +9,7 @@ use gpx_engine::{ExportOptions, FileId, WaypointId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::commands::crs_cmd::{CrsApply, CrsKind, apply_crs, mask_from_args};
 use crate::commands::edit::{
     DEFAULT_SMOOTH_WINDOW_M, OutputFormat, apply_clip, apply_convert, apply_crop,
     apply_insert_anchor, apply_loop_start, apply_metadata, apply_reverse, apply_round_trip,
@@ -239,6 +240,20 @@ pub enum PipelineStep {
         #[serde(flatten)]
         selector: StepSelector,
     },
+    Crs {
+        from: CrsKind,
+        to: CrsKind,
+        #[serde(default)]
+        mask_bbox: Option<BBoxSpec>,
+        #[serde(default)]
+        exclude_bbox: Vec<BBoxSpec>,
+        #[serde(default)]
+        force_mask: bool,
+        #[serde(default)]
+        offline: bool,
+        #[serde(flatten)]
+        selector: StepSelector,
+    },
     Export {
         #[serde(default)]
         format: OutputFormat,
@@ -289,6 +304,7 @@ impl PipelineStep {
             PipelineStep::WaypointRemove { .. } => "waypoint_remove",
             PipelineStep::CalibrateElevation { .. } => "calibrate_elevation",
             PipelineStep::Match { .. } => "match",
+            PipelineStep::Crs { .. } => "crs",
             PipelineStep::Export { .. } => "export",
         }
     }
@@ -497,6 +513,38 @@ pub fn execute_pipeline_steps(
                     config,
                     &options,
                     *calibrate_elevation,
+                )?;
+            }
+            PipelineStep::Crs {
+                from,
+                to,
+                mask_bbox,
+                exclude_bbox,
+                force_mask,
+                offline,
+                selector,
+            } => {
+                apply_selector(engine, file_id, &selector.into())?;
+                let include_waypoints = selector.track.is_none()
+                    && selector.segment.is_none()
+                    && selector.route.is_none();
+                let mask_bbox = mask_bbox.as_ref().map(BBoxSpec::to_bbox).transpose()?;
+                let exclude = exclude_bbox
+                    .iter()
+                    .map(BBoxSpec::to_bbox)
+                    .collect::<CliResult<Vec<_>>>()?;
+                let mask = mask_from_args(mask_bbox, &exclude, *force_mask);
+                apply_crs(
+                    engine,
+                    file_id,
+                    CrsApply {
+                        from: *from,
+                        to: *to,
+                        mask,
+                        include_waypoints,
+                        config,
+                        offline: *offline,
+                    },
                 )?;
             }
             PipelineStep::Export {

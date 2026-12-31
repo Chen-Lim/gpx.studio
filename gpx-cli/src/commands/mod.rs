@@ -939,6 +939,33 @@ mod tests {
     }
 
     #[test]
+    fn test_pipeline_crs_converts_beijing_and_skips_hong_kong() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("mixed.gpx");
+        fs::write(
+            &input,
+            r#"<?xml version="1.0"?><gpx version="1.1" creator="t">
+              <trk><trkseg>
+                <trkpt lat="39.90923" lon="116.397428"/>
+                <trkpt lat="22.5281800" lon="114.1135146"/>
+              </trkseg></trk>
+            </gpx>"#,
+        )
+        .unwrap();
+        let (mut engine, file_id) = load_single_file(&input.display().to_string()).unwrap();
+        let spec: PipelineSpec = serde_json::from_value(serde_json::json!({
+            "input": input.display().to_string(),
+            "steps": [{ "op": "crs", "from": "wgs84", "to": "gcj02" }]
+        }))
+        .unwrap();
+        execute_pipeline_steps(&mut engine, file_id, &spec.steps, &Config::default()).unwrap();
+        let lng = queries::lng(&engine);
+        let lat = queries::lat(&engine);
+        assert!((lng[0] - 116.397428).abs() > 1e-6);
+        assert_eq!((lng[1], lat[1]), (114.1135146, 22.5281800));
+    }
+
+    #[test]
     fn test_clap_cli_integrity_and_aliases() {
         use clap::{CommandFactory, Parser};
 
