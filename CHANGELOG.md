@@ -16,6 +16,12 @@ All notable changes to this repository are recorded here. The format follows [Ke
 
 ### Fixed
 
+- GPX points with missing, non-numeric, or out-of-range `lat`/`lon` are rejected instead of being loaded as `0` or accepted past `[-90, 90]` / `[-180, 180]`.
+- Default `crs` exclusions leave Shenzhen Luohu, Huanggang and Zhuhai convertible, keep Hong Kong Lo Wu, Macau and Taiwan as WGS84, and allow a WGS84↔GCJ-02 round trip without mixed coordinates.
+- `loop-start` rejects tracks whose first and last points do not share coordinates, instead of silently closing them.
+- `crop` without `--track` / `--segment` / `--route` applies `--start`/`--end` to each track and route, and keeps the other tracks.
+- `waypoint add`, `edit` and `move` leave elevation unset when `--ele` is omitted, instead of writing `<ele>0</ele>`.
+- `stats --points` and `waypoint list` report missing elevation as `null`, and keep a real `0`. `stats --slice` uses the bounding box of the sliced points.
 - Default `crs` exclusions no longer skip mainland points at Futian or Gongbei. `--mask-bbox` drops the default Hong Kong / Macau / Taiwan exclusions, and `--force-mask` still honors `--exclude-bbox`.
 - Baidu geoconv errors no longer include the AK.
 - GeoJSON export writes waypoints without elevation as 2D Points and omits `ele`, and keeps a real `0` elevation.

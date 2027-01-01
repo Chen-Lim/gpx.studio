@@ -2,7 +2,7 @@
 
 use clap::{Args, Subcommand};
 use gpx_engine::api::{commands as gpx_cmd, queries};
-use gpx_engine::{ExportOptions, FileId, WaypointId};
+use gpx_engine::{ExportOptions, FileId, Waypoint, WaypointId};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -35,9 +35,9 @@ pub enum WaypointAction {
         /// Waypoint coordinates as `lat,lon`.
         #[arg(long)]
         at: LatLon,
-        /// Elevation in meters.
-        #[arg(long, default_value_t = 0.0)]
-        ele: f64,
+        /// Elevation in meters. Omitted when not given, rather than written as 0.
+        #[arg(long)]
+        ele: Option<f64>,
         /// Waypoint name.
         #[arg(long, default_value = "")]
         name: String,
@@ -120,7 +120,7 @@ pub struct WaypointView {
     pub id: String,
     pub lat: f64,
     pub lon: f64,
-    pub ele: f64,
+    pub ele: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,6 +174,17 @@ pub fn resolve_waypoint_id(
     )))
 }
 
+/// Elevation passed to the engine: a finite value is stored, NaN means the waypoint has none.
+fn engine_elevation(ele: Option<f64>, existing: Option<&Waypoint>) -> f64 {
+    match ele {
+        Some(value) => value,
+        None => existing
+            .filter(|waypoint| waypoint.has_ele)
+            .map(|waypoint| waypoint.ele)
+            .unwrap_or(f64::NAN),
+    }
+}
+
 /// Lists all waypoints of `file_id` with named `{ lat, lon }` coordinates.
 pub fn list_waypoints(engine: &GpxEngine, file_id: Uuid) -> CliResult<WaypointListOutput> {
     let structure = engine
@@ -190,7 +201,7 @@ pub fn list_waypoints(engine: &GpxEngine, file_id: Uuid) -> CliResult<WaypointLi
             id: wpt.id.0.to_string(),
             lat: wpt.coordinates.lat,
             lon: wpt.coordinates.lng,
-            ele: wpt.ele,
+            ele: (wpt.has_ele && wpt.ele.is_finite()).then_some(wpt.ele),
             time_ms: wpt.time,
             name: wpt.name.clone(),
             desc: wpt.desc.clone(),
@@ -225,9 +236,13 @@ pub fn run_waypoint(args: WaypointArgs, output: OutputMode) -> CliResult<()> {
                     .iter()
                     .map(|w| {
                         let label = w.name.as_deref().unwrap_or("(unnamed)");
+                        let ele = w
+                            .ele
+                            .map(|value| format!("{value:.1} m"))
+                            .unwrap_or_else(|| "n/a".to_owned());
                         format!(
-                            "[{}] {} ({:.6}, {:.6}, ele {:.1} m) id={}",
-                            w.index, label, w.lat, w.lon, w.ele, w.id
+                            "[{}] {} ({:.6}, {:.6}, ele {ele}) id={}",
+                            w.index, label, w.lat, w.lon, w.id
                         )
                     })
                     .collect::<Vec<_>>()
@@ -247,8 +262,16 @@ pub fn run_waypoint(args: WaypointArgs, output: OutputMode) -> CliResult<()> {
             let target = resolve_output_target(&input, &out)?;
             let (mut engine, file_id) = load_single_file(&input)?;
             let (pts_before, wpt_before) = file_counts(&engine, file_id);
-            let outcome =
-                gpx_cmd::new_waypoint(&mut engine, at.lon, at.lat, ele, &name, &desc, &icon, &link);
+            let outcome = gpx_cmd::new_waypoint(
+                &mut engine,
+                at.lon,
+                at.lat,
+                engine_elevation(ele, None),
+                &name,
+                &desc,
+                &icon,
+                &link,
+            );
             check_outcome(&outcome, "add waypoint")?;
             let (pts_after, wpt_after) = file_counts(&engine, file_id);
             let bytes_written = write_gpx_output(&engine, file_id, ExportOptions::ALL, &target)?;
@@ -292,7 +315,7 @@ pub fn run_waypoint(args: WaypointArgs, output: OutputMode) -> CliResult<()> {
 
             let new_lon = at.map(|p| p.lon).unwrap_or(existing.coordinates.lng);
             let new_lat = at.map(|p| p.lat).unwrap_or(existing.coordinates.lat);
-            let new_ele = ele.unwrap_or(existing.ele);
+            let new_ele = engine_elevation(ele, Some(&existing));
             let new_name = name.unwrap_or_else(|| existing.name.unwrap_or_default());
             let new_desc = desc.unwrap_or_else(|| existing.desc.unwrap_or_default());
             let new_icon = icon.unwrap_or_else(|| existing.sym.unwrap_or_default());
@@ -348,11 +371,10 @@ pub fn run_waypoint(args: WaypointArgs, output: OutputMode) -> CliResult<()> {
             let (mut engine, file_id) = load_single_file(&input)?;
             let (pts_before, wpt_before) = file_counts(&engine, file_id);
             let wpt_id = resolve_waypoint_id(&engine, file_id, &index)?;
-            let existing_ele = engine
+            let existing = engine
                 .waypoint(&FileId(file_id), &WaypointId(wpt_id))
-                .map(|w| w.ele)
-                .unwrap_or(0.0);
-            let new_ele = ele.unwrap_or(existing_ele);
+                .cloned();
+            let new_ele = engine_elevation(ele, existing.as_ref());
 
             let outcome =
                 gpx_cmd::move_waypoint(&mut engine, file_id, wpt_id, at.lon, at.lat, new_ele);

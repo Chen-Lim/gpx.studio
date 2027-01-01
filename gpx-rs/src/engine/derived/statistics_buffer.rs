@@ -1,4 +1,6 @@
-use crate::{GlobalStatistics, SlopeSegment, Statistics, TrackSegment, sum_options};
+use crate::{
+    GlobalStatistics, LngLat, LngLatBounds, SlopeSegment, Statistics, TrackSegment, sum_options,
+};
 
 /// Value of the timestamps of the trackpoints that have none.
 pub const NO_TIME: i64 = i64::MIN;
@@ -245,8 +247,8 @@ impl StatisticsBuffer {
     /// example the part of an elevation profile the user dragged over. `None` if the range is
     /// not inside the selection.
     ///
-    /// It is done in constant time, from the cumulative values at both ends: the bounds and
-    /// the averages are the ones of the whole selection, they are not computed for the range.
+    /// Cumulative values are taken from both ends in constant time. The bounding box is
+    /// computed from the trackpoints of the range, so a slice is not given the whole selection.
     pub fn slice(&self, start: usize, end: usize) -> Option<GlobalStatistics> {
         if start > end || end >= self.len() {
             return None;
@@ -259,6 +261,13 @@ impl StatisticsBuffer {
             let time = self.time.as_ref()?[i];
             (time != NO_TIME).then_some(time)
         };
+        let mut bounds = LngLatBounds::default();
+        for i in start..=end {
+            bounds.extend(LngLat {
+                lng: self.lng[i],
+                lat: self.lat[i],
+            });
+        }
         Some(GlobalStatistics {
             total_distance: delta(&self.total_distance),
             moving_distance: self.moving_distance.as_deref().map(delta),
@@ -268,7 +277,7 @@ impl StatisticsBuffer {
             elevation_loss: delta(&self.elevation_loss),
             start_time: time(start),
             end_time: time(end),
-            bounds: self.global.bounds,
+            bounds,
         })
     }
 }
@@ -690,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn test_slice_keeps_the_bounds_of_the_selection() {
+    fn test_slice_bounds_cover_only_the_range() {
         let data = std::fs::read("data/with_hr.gpx").unwrap();
         let file = parse(&data, &mut Default::default()).unwrap();
         let segment = file.trk[0].trkseg[0].clone();
@@ -699,14 +708,34 @@ mod tests {
         buffer.update(&[(&segment, &s)]);
 
         let slice = buffer.slice(1, 3).unwrap();
-        let (global, bounds) = (&buffer.global, &slice.bounds);
+        let mut expected = LngLatBounds::default();
+        for i in 1..=3 {
+            expected.extend(LngLat {
+                lng: buffer.lng[i],
+                lat: buffer.lat[i],
+            });
+        }
         assert_eq!(
-            (bounds.sw.lng, bounds.sw.lat),
-            (global.bounds.sw.lng, global.bounds.sw.lat)
+            (slice.bounds.sw.lng, slice.bounds.sw.lat),
+            (expected.sw.lng, expected.sw.lat)
         );
         assert_eq!(
-            (bounds.ne.lng, bounds.ne.lat),
-            (global.bounds.ne.lng, global.bounds.ne.lat)
+            (slice.bounds.ne.lng, slice.bounds.ne.lat),
+            (expected.ne.lng, expected.ne.lat)
+        );
+        assert_ne!(
+            (
+                slice.bounds.sw.lng,
+                slice.bounds.sw.lat,
+                slice.bounds.ne.lng,
+                slice.bounds.ne.lat
+            ),
+            (
+                buffer.global.bounds.sw.lng,
+                buffer.global.bounds.sw.lat,
+                buffer.global.bounds.ne.lng,
+                buffer.global.bounds.ne.lat
+            )
         );
     }
 

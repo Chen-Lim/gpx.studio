@@ -463,4 +463,17 @@ mod tests {
         let (points, waypoints) = file_counts(&engine, file_id);
         assert_eq!((points, waypoints), (0, 0));
     }
+
+    #[test]
+    fn test_load_rejects_invalid_or_missing_coordinates() {
+        for xml in [
+            br#"<gpx><trk><trkseg><trkpt lat="not-a-number" lon="also-bad"/></trkseg></trk></gpx>"#
+                .as_slice(),
+            br#"<gpx><trk><trkseg><trkpt lon="4.4"/></trkseg></trk></gpx>"#.as_slice(),
+            br#"<gpx><trk><trkseg><trkpt lat="91" lon="200"/></trkseg></trk></gpx>"#.as_slice(),
+        ] {
+            let err = load_single_file_from_bytes(xml, "bad").unwrap_err();
+            assert!(matches!(err, CliError::InvalidInput(_)), "{err}");
+        }
+    }
 }

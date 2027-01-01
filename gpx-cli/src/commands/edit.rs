@@ -245,7 +245,8 @@ pub struct CropArgs {
     #[command(flatten)]
     pub out: OutputArgs,
 
-    /// First trackpoint index to keep (0-based, inclusive).
+    /// First trackpoint index to keep (0-based, inclusive). Without `--track`, `--segment`,
+    /// or `--route`, the range is applied independently to each track and route.
     #[arg(long, default_value_t = 0)]
     pub start: u32,
 
@@ -259,12 +260,78 @@ pub fn apply_crop(engine: &mut GpxEngine, start: u32, end: u32) -> CliResult<()>
     check_outcome(&outcome, "crop")
 }
 
+fn outcome_is_nothing_to_do(outcome: &gpx_engine::api::dto::Outcome) -> bool {
+    serde_json::to_value(outcome)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+        .is_some_and(|msg| msg.to_ascii_lowercase().contains("nothing to do"))
+}
+
+/// Crops the current selection, or each track and route independently when no selector is given.
+pub fn apply_crop_with_selector(
+    engine: &mut GpxEngine,
+    file_id: uuid::Uuid,
+    selector: &SelectorArgs,
+    start: u32,
+    end: u32,
+) -> CliResult<()> {
+    if selector.track.is_some() || selector.segment.is_some() || selector.route.is_some() {
+        apply_selector(engine, file_id, selector)?;
+        return apply_crop(engine, start, end);
+    }
+
+    let structure = engine
+        .file_structure(&FileId(file_id))
+        .ok_or_else(|| CliError::InvalidInput("file not found in engine".to_owned()))?
+        .clone();
+    let mut changed = false;
+    for track in &structure.tracks {
+        let sel = gpx_cmd::select_tracks(
+            engine,
+            file_id,
+            &[track.id.0],
+            gpx_engine::SelectMode::Replace,
+        );
+        check_outcome(&sel, "select track for crop")?;
+        let outcome = gpx_cmd::crop(engine, start, end);
+        if outcome.has_error() {
+            if outcome_is_nothing_to_do(&outcome) {
+                continue;
+            }
+            check_outcome(&outcome, "crop")?;
+        } else {
+            changed = true;
+        }
+    }
+    for route in &structure.routes {
+        let sel = gpx_cmd::select_routes(
+            engine,
+            file_id,
+            &[route.id.0],
+            gpx_engine::SelectMode::Replace,
+        );
+        check_outcome(&sel, "select route for crop")?;
+        let outcome = gpx_cmd::crop(engine, start, end);
+        if outcome.has_error() {
+            if outcome_is_nothing_to_do(&outcome) {
+                continue;
+            }
+            check_outcome(&outcome, "crop")?;
+        } else {
+            changed = true;
+        }
+    }
+    if !changed {
+        return Err(CliError::InvalidInput("crop: nothing to do".to_owned()));
+    }
+    Ok(())
+}
+
 pub fn run_crop(args: CropArgs, output: OutputMode) -> CliResult<()> {
     let target = resolve_output_target(&args.input, &args.out)?;
     let (mut engine, file_id) = load_single_file(&args.input)?;
     let (pts_before, wpt_before) = file_counts(&engine, file_id);
-    apply_selector(&mut engine, file_id, &args.selector)?;
-    apply_crop(&mut engine, args.start, args.end)?;
+    apply_crop_with_selector(&mut engine, file_id, &args.selector, args.start, args.end)?;
     let (pts_after, wpt_after) = file_counts(&engine, file_id);
     let bytes_written = write_gpx_output(&engine, file_id, ExportOptions::ALL, &target)?;
     let summary = EditSummary {

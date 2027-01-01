@@ -274,7 +274,7 @@ pub struct PointStats {
     pub index: usize,
     pub lat: f64,
     pub lon: f64,
-    pub ele: f64,
+    pub ele: Option<f64>,
     pub distance_km: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slope_pct: Option<f64>,
@@ -534,6 +534,7 @@ pub fn build_stats(
         let lats = queries::lat(engine);
         let lngs = queries::lng(engine);
         let eles = queries::ele(engine);
+        let ele_present = queries::ele_present(engine);
         let speeds = queries::speed(engine);
         let hrs = queries::hr(engine);
         let cads = queries::cad(engine);
@@ -550,7 +551,8 @@ pub fn build_stats(
                 index: idx,
                 lat: lats[idx],
                 lon: lngs[idx],
-                ele: eles[idx],
+                ele: (ele_present.get(idx).copied().unwrap_or(false) && eles[idx].is_finite())
+                    .then_some(eles[idx]),
                 distance_km: distances[idx],
                 slope_pct: sp.as_ref().and_then(|p| p.slope),
                 time_ms: sp.as_ref().and_then(|p| p.time),

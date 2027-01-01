@@ -213,6 +213,28 @@ mod tests {
         let sliced = build_stats(&engine, Some((s, e)), false, false).unwrap();
         assert_eq!(sliced.point_count, 6);
         assert!(sliced.total_distance_km < stats.total_distance_km);
+        let full_bbox = stats.bbox.unwrap();
+        let slice_bbox = sliced.bbox.unwrap();
+        assert!(
+            slice_bbox.west >= full_bbox.west
+                && slice_bbox.south >= full_bbox.south
+                && slice_bbox.east <= full_bbox.east
+                && slice_bbox.north <= full_bbox.north
+        );
+        assert_ne!(
+            (
+                slice_bbox.west,
+                slice_bbox.south,
+                slice_bbox.east,
+                slice_bbox.north
+            ),
+            (
+                full_bbox.west,
+                full_bbox.south,
+                full_bbox.east,
+                full_bbox.north
+            )
+        );
 
         let (surf_engine, _) = load_single_file(&fixture("with_surface.gpx")).unwrap();
         let surf_stats = build_stats(&surf_engine, None, false, false).unwrap();
@@ -321,6 +343,36 @@ mod tests {
         let (cropped, id) = load_single_file(&out_path.display().to_string()).unwrap();
         let (pts, _) = file_counts(&cropped, id);
         assert_eq!(pts, 9);
+    }
+
+    #[test]
+    fn test_crop_without_track_keeps_other_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("cropped_multi.gpx");
+        let (orig, orig_id) = load_single_file(&fixture("with_tracks_and_segments.gpx")).unwrap();
+        let orig_info = build_info(&orig, orig_id).unwrap();
+        assert_eq!(orig_info.track_count, 2);
+        assert_eq!(orig_info.point_count, 79);
+
+        edit::run_crop(
+            CropArgs {
+                input: fixture("with_tracks_and_segments.gpx"),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(out_path.display().to_string()),
+                    in_place: false,
+                },
+                start: 0,
+                end: 5,
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+        let (cropped, id) = load_single_file(&out_path.display().to_string()).unwrap();
+        let info = build_info(&cropped, id).unwrap();
+        assert_eq!(info.track_count, 2);
+        assert_eq!(info.tracks[0].point_count, 6);
+        assert_eq!(info.tracks[1].point_count, 6);
     }
 
     #[test]
@@ -504,6 +556,31 @@ mod tests {
         .unwrap();
         let (rot, _) = load_single_file(&rot_path.display().to_string()).unwrap();
         assert!((queries::lat(&rot)[0] - expected_start_lat).abs() < 1e-6);
+        assert_eq!(queries::lat(&rot).len(), queries::lat(&loop_e).len());
+    }
+
+    #[test]
+    fn test_loop_start_rejects_open_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("open.gpx");
+        let err = edit::run_loop_start(
+            LoopStartArgs {
+                input: fixture("simple.gpx"),
+                selector: SelectorArgs::default(),
+                out: OutputArgs {
+                    out: Some(out.display().to_string()),
+                    in_place: false,
+                },
+                index: 10,
+            },
+            OutputMode::Json,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("closed loop"),
+            "open track must be rejected: {err}"
+        );
+        assert!(!out.exists());
     }
 
     #[test]
@@ -578,7 +655,7 @@ mod tests {
                         in_place: false,
                     },
                     at: LatLon::new(46.52, 6.63).unwrap(),
-                    ele: 450.0,
+                    ele: Some(450.0),
                     name: "Water Stop".to_owned(),
                     desc: "Fountain".to_owned(),
                     icon: "Drinking Water".to_owned(),
@@ -624,7 +701,7 @@ mod tests {
             l2.waypoints.last().unwrap().name.as_deref(),
             Some("Fresh Water")
         );
-        assert!((l2.waypoints.last().unwrap().ele - 475.0).abs() < 1e-6);
+        assert!((l2.waypoints.last().unwrap().ele.unwrap() - 475.0).abs() < 1e-6);
 
         // Move
         waypoint::run_waypoint(
@@ -665,6 +742,119 @@ mod tests {
         .unwrap();
         let (e4, id4) = load_single_file(&p4.display().to_string()).unwrap();
         assert_eq!(list_waypoints(&e4, id4).unwrap().count, orig_list.count);
+    }
+
+    #[test]
+    fn test_waypoint_edit_move_add_keep_missing_elevation() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("no_ele.gpx");
+        std::fs::write(
+            &input,
+            r#"<gpx version="1.1"><wpt lat="50.7" lon="4.4"><name>plain</name></wpt></gpx>"#,
+        )
+        .unwrap();
+
+        let edited = dir.path().join("edited.gpx");
+        waypoint::run_waypoint(
+            WaypointArgs {
+                action: WaypointAction::Edit {
+                    input: input.display().to_string(),
+                    out: OutputArgs {
+                        out: Some(edited.display().to_string()),
+                        in_place: false,
+                    },
+                    index: "0".to_owned(),
+                    at: None,
+                    ele: None,
+                    name: Some("renamed".to_owned()),
+                    desc: None,
+                    icon: None,
+                    link: None,
+                },
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+        let edited_xml = std::fs::read_to_string(&edited).unwrap();
+        assert!(
+            !edited_xml.contains("<ele>"),
+            "edit without --ele must not write elevation: {edited_xml}"
+        );
+
+        let moved = dir.path().join("moved.gpx");
+        waypoint::run_waypoint(
+            WaypointArgs {
+                action: WaypointAction::Move {
+                    input: edited.display().to_string(),
+                    out: OutputArgs {
+                        out: Some(moved.display().to_string()),
+                        in_place: false,
+                    },
+                    index: "0".to_owned(),
+                    at: LatLon::new(50.71, 4.41).unwrap(),
+                    ele: None,
+                },
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+        let moved_xml = std::fs::read_to_string(&moved).unwrap();
+        assert!(
+            !moved_xml.contains("<ele>"),
+            "move without --ele must not write elevation: {moved_xml}"
+        );
+
+        let added = dir.path().join("added.gpx");
+        waypoint::run_waypoint(
+            WaypointArgs {
+                action: WaypointAction::Add {
+                    input: moved.display().to_string(),
+                    out: OutputArgs {
+                        out: Some(added.display().to_string()),
+                        in_place: false,
+                    },
+                    at: LatLon::new(50.72, 4.42).unwrap(),
+                    ele: None,
+                    name: "added".to_owned(),
+                    desc: String::new(),
+                    icon: String::new(),
+                    link: String::new(),
+                },
+            },
+            OutputMode::Json,
+        )
+        .unwrap();
+        let added_xml = std::fs::read_to_string(&added).unwrap();
+        assert!(
+            !added_xml.contains("<ele>"),
+            "add without --ele must not write elevation: {added_xml}"
+        );
+
+        let (engine, file_id) = load_single_file(&added.display().to_string()).unwrap();
+        let list = list_waypoints(&engine, file_id).unwrap();
+        assert!(list.waypoints.iter().all(|w| w.ele.is_none()));
+    }
+
+    #[test]
+    fn test_stats_points_distinguish_missing_and_zero_elevation() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("ele.gpx");
+        std::fs::write(
+            &input,
+            r#"<gpx version="1.1"><trk><trkseg>
+                <trkpt lat="50.70" lon="4.40"/>
+                <trkpt lat="50.71" lon="4.41"><ele>0</ele></trkpt>
+                <trkpt lat="50.72" lon="4.42"><ele>12.5</ele></trkpt>
+            </trkseg></trk></gpx>"#,
+        )
+        .unwrap();
+        let (mut engine, file_id) = load_single_file(&input.display().to_string()).unwrap();
+        apply_selector(&mut engine, file_id, &SelectorArgs::default()).unwrap();
+        let stats = build_stats(&engine, None, true, false).unwrap();
+        let points = stats.points.unwrap();
+        assert_eq!(points[0].ele, None);
+        assert_eq!(points[1].ele, Some(0.0));
+        assert_eq!(points[2].ele, Some(12.5));
     }
 
     #[test]

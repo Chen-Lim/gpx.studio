@@ -209,7 +209,7 @@ Only the top level of `--in-dir` is scanned, and only `.gpx` files (extension ca
 | `stats` | | Full statistics (`--slice`, `--points`, `--slope-segments`, sensors, OSM categories) |
 | `simplify` | `reduce` | Douglas-Peucker simplification (`--tolerance <m>` or `--max-points <n>`) |
 | `clip` | `clean` | Remove trackpoints/waypoints inside (or `--invert` / `--outside`) `--bbox` |
-| `crop` | | Keep trackpoints in inclusive index range `--start .. --end` |
+| `crop` | | Keep trackpoints in inclusive index range `--start .. --end`. Without `--track`, the range is applied to each track and route |
 | `split` | | Split at index `--at` (`--level file\|route\|track\|segment`) |
 | `merge` | | Merge multiple GPX files or tracks/segments (`--kind traces\|tracks`, `--remove-gaps`) |
 | `extract` | | Extract tracks/segments into separate GPX files |
@@ -271,7 +271,7 @@ Generate a default config with `gpx-cli config init`. Supported environment over
 - **Bounding boxes (`--bbox`)**: GIS/GDAL order `"west,south,east,north"` (e.g. `6.50,46.45,6.75,46.60`).
 - **Working CRS**: OSM matching, DEM elevation, routing and `clip --bbox` assume WGS84. GPX files do not record a CRS. Convert mainland GCJ-02 or BD-09 files with `crs` before `match`.
 - **GCJ-02**: Local conversion uses the widely implemented community formula, not a published official algorithm. The inverse is iterative. Results are consistent with that formula, not a surveyed ground truth.
-- **Hong Kong, Macau, Taiwan**: treated as WGS84 by default. The Hong Kong exclusion stays south of Futian, and the Macau exclusion stays south of Gongbei. Sha Tau Kok, Kinmen and Matsu sit on fuzzy borders; use `--mask-bbox` and `--exclude-bbox`. `--mask-bbox` drops the default HMT exclusions. `--force-mask` ignores the default mainland rectangle and default HMT exclusions, but still honors `--mask-bbox` and `--exclude-bbox`. The GCJ-02 formula remains the identity outside the community China rectangle.
+- **Hong Kong, Macau, Taiwan**: treated as WGS84 by default. The Hong Kong exclusion covers the SAR including Lo Wu, and leaves Shenzhen Luohu, Huanggang and Futian on the mainland side. The Macau exclusion stays south of Gongbei. Default rectangles also leave room for the GCJ-02 southward shift so a WGS84↔GCJ-02 round trip does not skip those mainland points. Sha Tau Kok, Kinmen and Matsu sit on fuzzy borders; use `--mask-bbox` and `--exclude-bbox`. `--mask-bbox` drops the default HMT exclusions. `--force-mask` ignores the default mainland rectangle and default HMT exclusions, but still honors `--mask-bbox` and `--exclude-bbox`. The GCJ-02 formula remains the identity outside the community China rectangle.
 - **BD-09**: requires a Baidu AK (`baidu_ak` or `GPX_CLI_BAIDU_AK`). `--offline` refuses BD-09. Baidu's service does not convert to GPS. Each request sends at most 100 points, so a long track or `batch -- crs --from bd09` multiplies request count. Selected coordinates are sent to Baidu.
 - **Legal**: surveying law and GB 20263 constrain surveying work and public map publication. `crs` only rewrites local file numbers, and BD-09 conversion calls Baidu. Follow the laws and Baidu terms that apply to your use.
 

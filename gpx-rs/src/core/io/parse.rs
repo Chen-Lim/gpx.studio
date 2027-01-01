@@ -21,6 +21,9 @@ pub enum ParseError {
     MissingRoot,
     /// The root element is not `gpx`.
     UnexpectedRoot(String),
+    /// A trackpoint, route point, or waypoint is missing `lat`/`lon`, or the value is not a
+    /// finite coordinate inside the WGS84 range.
+    InvalidCoordinate(String),
 }
 
 impl fmt::Display for ParseError {
@@ -29,6 +32,7 @@ impl fmt::Display for ParseError {
             Self::Xml(err) => err.fmt(f),
             Self::MissingRoot => f.write_str("missing GPX root element"),
             Self::UnexpectedRoot(root) => write!(f, "root element is '{root}', expected 'gpx'"),
+            Self::InvalidCoordinate(detail) => f.write_str(detail),
         }
     }
 }
@@ -37,7 +41,7 @@ impl std::error::Error for ParseError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Xml(err) => Some(err),
-            Self::MissingRoot | Self::UnexpectedRoot(_) => None,
+            Self::MissingRoot | Self::UnexpectedRoot(_) | Self::InvalidCoordinate(_) => None,
         }
     }
 }
@@ -96,16 +100,45 @@ enum GPXElement {
     Width,
 }
 
-fn parse_coordinates(attributes: Attributes<'_>) -> LngLat {
-    let mut coordinates = LngLat::default();
+fn parse_degree(name: &str, raw: &str, min: f64, max: f64) -> Result<f64, ParseError> {
+    let value: f64 = raw.trim().parse().map_err(|_| {
+        ParseError::InvalidCoordinate(format!("{name} '{raw}' is not a finite number"))
+    })?;
+    if !value.is_finite() {
+        return Err(ParseError::InvalidCoordinate(format!(
+            "{name} '{raw}' is not a finite number"
+        )));
+    }
+    if !(min..=max).contains(&value) {
+        return Err(ParseError::InvalidCoordinate(format!(
+            "{name} {value} is outside [{min}, {max}]"
+        )));
+    }
+    Ok(value)
+}
+
+fn parse_coordinates(attributes: Attributes<'_>) -> Result<LngLat, ParseError> {
+    let mut lat = None;
+    let mut lon = None;
     for attr in attributes.flatten() {
         match attr.key.as_ref() {
-            "lat" => coordinates.lat = attr.value.parse().unwrap_or_default(),
-            "lon" => coordinates.lng = attr.value.parse().unwrap_or_default(),
+            "lat" => lat = Some(parse_degree("lat", &attribute_text(&attr), -90.0, 90.0)?),
+            "lon" => lon = Some(parse_degree("lon", &attribute_text(&attr), -180.0, 180.0)?),
             _ => (),
         }
     }
-    coordinates
+    match (lat, lon) {
+        (Some(lat), Some(lng)) => Ok(LngLat { lat, lng }),
+        (None, None) => Err(ParseError::InvalidCoordinate(
+            "point is missing lat and lon".to_owned(),
+        )),
+        (None, Some(_)) => Err(ParseError::InvalidCoordinate(
+            "point is missing lat".to_owned(),
+        )),
+        (Some(_), None) => Err(ParseError::InvalidCoordinate(
+            "point is missing lon".to_owned(),
+        )),
+    }
 }
 
 /// Whether the element is a point of the detailed path of a route point (`gpxx:rpt`).
@@ -565,18 +598,18 @@ pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File,
                     }
                     "trkpt" | "rtept" => {
                         stack.push(GPXElement::Trackpoint(Trackpoint {
-                            coordinates: parse_coordinates(e.attributes()),
+                            coordinates: parse_coordinates(e.attributes())?,
                             ..Default::default()
                         }));
                     }
                     "wpt" => {
                         stack.push(GPXElement::Waypoint(Waypoint {
-                            coordinates: parse_coordinates(e.attributes()),
+                            coordinates: parse_coordinates(e.attributes())?,
                             ..Default::default()
                         }));
                     }
                     name if is_route_point_extension(name) => {
-                        stack.push(GPXElement::RoutePoint(parse_coordinates(e.attributes())));
+                        stack.push(GPXElement::RoutePoint(parse_coordinates(e.attributes())?));
                     }
                     "ele" => stack.push(GPXElement::Elevation),
                     "time" => stack.push(GPXElement::Time),
@@ -607,7 +640,7 @@ pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File,
                     "trkpt" => {
                         if let Some(GPXElement::Segment(trkseg)) = stack.last_mut() {
                             trkpt_chunk.trkpt.push(Trackpoint {
-                                coordinates: parse_coordinates(e.attributes()),
+                                coordinates: parse_coordinates(e.attributes())?,
                                 ..Default::default()
                             });
                             if trkpt_chunk.is_full() {
@@ -619,7 +652,7 @@ pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File,
                         if let Some(GPXElement::Track(_)) = stack.last() {
                             route.push_route_point(
                                 Trackpoint {
-                                    coordinates: parse_coordinates(e.attributes()),
+                                    coordinates: parse_coordinates(e.attributes())?,
                                     ..Default::default()
                                 },
                                 vec![],
@@ -629,14 +662,14 @@ pub fn parse(data: &[u8], categories: &mut TrackpointCategories) -> Result<File,
                     name if is_route_point_extension(name) => {
                         if let Some(GPXElement::Trackpoint(_)) = stack.last() {
                             rpt_points.push(Trackpoint {
-                                coordinates: parse_coordinates(e.attributes()),
+                                coordinates: parse_coordinates(e.attributes())?,
                                 ..Default::default()
                             });
                         }
                     }
                     "wpt" => {
                         wpt_chunk.wpt.push(Waypoint {
-                            coordinates: parse_coordinates(e.attributes()),
+                            coordinates: parse_coordinates(e.attributes())?,
                             ..Default::default()
                         });
                         if wpt_chunk.is_full() {
@@ -1666,6 +1699,44 @@ mod tests {
 
         let self_closing = parse(br#"<gpx version="1.1"/>"#, &mut Default::default()).unwrap();
         assert!(self_closing.trk.is_empty());
+    }
+
+    #[test]
+    fn test_parse_rejects_invalid_missing_and_out_of_range_coordinates() {
+        let cases = [
+            (
+                r#"<gpx><trk><trkseg><trkpt lat="not-a-number" lon="also-bad"/></trkseg></trk></gpx>"#,
+                "not a finite number",
+            ),
+            (
+                r#"<gpx><trk><trkseg><trkpt lon="4.4"/></trkseg></trk></gpx>"#,
+                "missing lat",
+            ),
+            (r#"<gpx><wpt lat="50.7"/></gpx>"#, "missing lon"),
+            (
+                r#"<gpx><trk><trkseg><trkpt lat="91" lon="200"/></trkseg></trk></gpx>"#,
+                "outside",
+            ),
+            (
+                r#"<gpx><trk><trkseg><trkpt lat="NaN" lon="4.4"/></trkseg></trk></gpx>"#,
+                "not a finite number",
+            ),
+        ];
+        for (xml, needle) in cases {
+            let err = parse(xml.as_bytes(), &mut Default::default()).unwrap_err();
+            assert!(
+                matches!(err, ParseError::InvalidCoordinate(ref detail) if detail.contains(needle)),
+                "{xml}: {err}"
+            );
+        }
+
+        let ok = parse(
+            br#"<gpx><trk><trkseg><trkpt lat="-90" lon="180"/></trkseg></trk></gpx>"#,
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert_eq!(ok.trk[0].trkseg[0][0].coordinates.lat, -90.0);
+        assert_eq!(ok.trk[0].trkseg[0][0].coordinates.lng, 180.0);
     }
 
     #[test]

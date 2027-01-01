@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::commands::crs_cmd::{CrsApply, CrsKind, apply_crs, mask_from_args};
 use crate::commands::edit::{
-    DEFAULT_SMOOTH_WINDOW_M, OutputFormat, apply_clip, apply_convert, apply_crop,
+    DEFAULT_SMOOTH_WINDOW_M, OutputFormat, apply_clip, apply_convert, apply_crop_with_selector,
     apply_insert_anchor, apply_loop_start, apply_metadata, apply_reverse, apply_round_trip,
     apply_simplify, apply_smooth, apply_style, apply_time, write_export_output,
 };
@@ -191,7 +191,7 @@ pub enum PipelineStep {
         lat: f64,
         lon: f64,
         #[serde(default)]
-        ele: f64,
+        ele: Option<f64>,
         #[serde(default)]
         name: String,
         #[serde(default)]
@@ -372,8 +372,7 @@ pub fn execute_pipeline_steps(
                 end,
                 selector,
             } => {
-                apply_selector(engine, file_id, &selector.into())?;
-                apply_crop(engine, *start, *end)?;
+                apply_crop_with_selector(engine, file_id, &selector.into(), *start, *end)?;
             }
             PipelineStep::Reverse { selector } => {
                 apply_selector(engine, file_id, &selector.into())?;
@@ -446,8 +445,16 @@ pub fn execute_pipeline_steps(
             } => {
                 let p = LatLon::new(*lat, *lon)?;
                 apply_selector(engine, file_id, &SelectorArgs::default())?;
-                let outcome =
-                    gpx_cmd::new_waypoint(engine, p.lon, p.lat, *ele, name, desc, icon, link);
+                let outcome = gpx_cmd::new_waypoint(
+                    engine,
+                    p.lon,
+                    p.lat,
+                    ele.unwrap_or(f64::NAN),
+                    name,
+                    desc,
+                    icon,
+                    link,
+                );
                 check_outcome(&outcome, "pipeline waypoint_add")?;
             }
             PipelineStep::WaypointMove {
@@ -458,18 +465,14 @@ pub fn execute_pipeline_steps(
             } => {
                 let p = LatLon::new(*lat, *lon)?;
                 let wpt_id = resolve_waypoint_id(engine, file_id, index)?;
-                let cur_ele = engine
-                    .waypoint(&FileId(file_id), &WaypointId(wpt_id))
-                    .map(|w| w.ele)
-                    .unwrap_or(0.0);
-                let outcome = gpx_cmd::move_waypoint(
-                    engine,
-                    file_id,
-                    wpt_id,
-                    p.lon,
-                    p.lat,
-                    ele.unwrap_or(cur_ele),
-                );
+                let current = engine.waypoint(&FileId(file_id), &WaypointId(wpt_id));
+                let new_ele = match (*ele, current) {
+                    (Some(value), _) => value,
+                    (None, Some(waypoint)) if waypoint.has_ele => waypoint.ele,
+                    _ => f64::NAN,
+                };
+                let outcome =
+                    gpx_cmd::move_waypoint(engine, file_id, wpt_id, p.lon, p.lat, new_ele);
                 check_outcome(&outcome, "pipeline waypoint_move")?;
             }
             PipelineStep::WaypointRemove { index } => {

@@ -563,6 +563,17 @@ fn test_e2e_core_tools_and_full_pipeline() {
     let wpt_list: Value = serde_json::from_slice(&wpt_list_out).unwrap();
     assert_eq!(wpt_list["data"]["count"], 1);
     assert_eq!(wpt_list["data"]["waypoints"][0]["name"], "Trailhead");
+    assert!(wpt_list["data"]["waypoints"][0]["ele"].is_null());
+    let added_xml = fs::read_to_string(&wpt_out).unwrap();
+    let wpt_xml = added_xml
+        .split("<wpt ")
+        .nth(1)
+        .and_then(|rest| rest.split("</wpt>").next())
+        .unwrap_or("");
+    assert!(
+        !wpt_xml.contains("<ele>"),
+        "waypoint add without --ele must omit elevation: {wpt_xml}"
+    );
 
     // 7. config init / show / path
     let cfg_path = dir.path().join("cfg/config.toml");
@@ -1403,6 +1414,86 @@ fn test_e2e_crs_converts_futian_and_gongbei_by_default() {
 }
 
 #[test]
+fn test_e2e_crs_converts_luohu_huanggang_and_round_trips_border() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("border.gpx");
+    let gcj = dir.path().join("gcj.gpx");
+    let back = dir.path().join("back.gpx");
+    fs::write(
+        &input,
+        r#"<?xml version="1.0"?><gpx version="1.1" creator="t">
+          <trk><trkseg>
+            <trkpt lat="22.5317" lon="114.1178"/>
+            <trkpt lat="22.5200" lon="114.0750"/>
+            <trkpt lat="22.5360" lon="114.1178"/>
+            <trkpt lat="22.5370" lon="114.1178"/>
+            <trkpt lat="22.2130" lon="113.5490"/>
+            <trkpt lat="22.5281800" lon="114.1135146"/>
+          </trkseg></trk>
+        </gpx>"#,
+    )
+    .unwrap();
+
+    gpx_cli_cmd()
+        .args([
+            "crs",
+            input.to_str().unwrap(),
+            "--from",
+            "wgs84",
+            "--to",
+            "gcj02",
+            "-o",
+            gcj.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let gcj_xml = fs::read_to_string(&gcj).unwrap();
+    assert!(
+        !gcj_xml.contains("lat=\"22.5317\""),
+        "Luohu must convert: {gcj_xml}"
+    );
+    assert!(
+        !gcj_xml.contains("lat=\"22.5200\"") && !gcj_xml.contains("lat=\"22.52\""),
+        "Huanggang must convert: {gcj_xml}"
+    );
+    assert!(
+        gcj_xml.contains("lat=\"22.52818\"") || gcj_xml.contains("lat=\"22.5281800\""),
+        "Lo Wu must stay unchanged: {gcj_xml}"
+    );
+
+    gpx_cli_cmd()
+        .args([
+            "crs",
+            gcj.to_str().unwrap(),
+            "--from",
+            "gcj02",
+            "--to",
+            "wgs84",
+            "-o",
+            back.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let mut cats = gpx_engine::TrackpointCategories::default();
+    let original = gpx_engine::parse(&fs::read(&input).unwrap(), &mut cats).unwrap();
+    let restored = gpx_engine::parse(&fs::read(&back).unwrap(), &mut cats).unwrap();
+    let orig_pts: Vec<_> = original.trk[0].trkseg[0].iter().collect();
+    let back_pts: Vec<_> = restored.trk[0].trkseg[0].iter().collect();
+    assert_eq!(orig_pts.len(), back_pts.len());
+    for (a, b) in orig_pts.iter().zip(back_pts.iter()) {
+        assert!(
+            (a.coordinates.lat - b.coordinates.lat).abs() < 1e-7
+                && (a.coordinates.lng - b.coordinates.lng).abs() < 1e-7,
+            "round-trip ({}, {}) vs ({}, {})",
+            a.coordinates.lat,
+            a.coordinates.lng,
+            b.coordinates.lat,
+            b.coordinates.lng
+        );
+    }
+}
+
+#[test]
 fn test_e2e_crs_requires_from() {
     gpx_cli_cmd()
         .args(["crs", "in.gpx", "--to", "wgs84"])
@@ -1488,4 +1579,160 @@ fn test_e2e_crs_bd09_uses_mock_baidu() {
         .success();
     let xml = fs::read_to_string(&output).unwrap();
     assert!(!xml.contains("lon=\"116.404\""));
+}
+
+#[test]
+fn test_e2e_stats_and_waypoints_keep_missing_elevation_and_slice_bbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("ele.gpx");
+    fs::write(
+        &input,
+        r#"<gpx version="1.1">
+          <wpt lat="50.70" lon="4.40"><name>plain</name></wpt>
+          <trk><trkseg>
+            <trkpt lat="50.70" lon="4.40"/>
+            <trkpt lat="50.71" lon="4.41"><ele>0</ele></trkpt>
+            <trkpt lat="50.80" lon="4.50"><ele>10</ele></trkpt>
+          </trkseg></trk>
+        </gpx>"#,
+    )
+    .unwrap();
+
+    let stats_out = gpx_cli_cmd()
+        .args(["--json", "stats", input.to_str().unwrap(), "--points"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stats: Value = serde_json::from_slice(&stats_out).unwrap();
+    assert!(stats["data"]["points"][0]["ele"].is_null());
+    assert_eq!(stats["data"]["points"][1]["ele"], 0.0);
+    assert_eq!(stats["data"]["points"][2]["ele"], 10.0);
+
+    let wpt_out = gpx_cli_cmd()
+        .args(["--json", "waypoint", "list", input.to_str().unwrap()])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let wpt: Value = serde_json::from_slice(&wpt_out).unwrap();
+    assert!(wpt["data"]["waypoints"][0]["ele"].is_null());
+
+    let full = gpx_cli_cmd()
+        .args([
+            "--json",
+            "stats",
+            fixture_path("simple.gpx").to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let sliced = gpx_cli_cmd()
+        .args([
+            "--json",
+            "stats",
+            fixture_path("simple.gpx").to_str().unwrap(),
+            "--slice",
+            "0..5",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let full: Value = serde_json::from_slice(&full).unwrap();
+    let sliced: Value = serde_json::from_slice(&sliced).unwrap();
+    assert_ne!(full["data"]["bbox"], sliced["data"]["bbox"]);
+}
+
+#[test]
+fn test_e2e_crop_without_track_keeps_other_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("cropped.gpx");
+    gpx_cli_cmd()
+        .args([
+            "crop",
+            fixture_path("with_tracks_and_segments.gpx")
+                .to_str()
+                .unwrap(),
+            "--start",
+            "0",
+            "--end",
+            "5",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let info_out = gpx_cli_cmd()
+        .args(["--json", "info", output.to_str().unwrap()])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let info: Value = serde_json::from_slice(&info_out).unwrap();
+    assert_eq!(info["data"]["track_count"], 2);
+    assert_eq!(info["data"]["tracks"][0]["point_count"], 6);
+    assert_eq!(info["data"]["tracks"][1]["point_count"], 6);
+}
+
+#[test]
+fn test_e2e_loop_start_rejects_open_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("open.gpx");
+    gpx_cli_cmd()
+        .args([
+            "loop-start",
+            fixture_path("simple.gpx").to_str().unwrap(),
+            "--index",
+            "10",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .assert()
+        .code(exit_code::INVALID_INPUT);
+    assert!(!output.exists());
+}
+
+#[test]
+fn test_e2e_rejects_invalid_missing_and_out_of_range_coordinates() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "bad-number.gpx",
+            r#"<gpx><trk><trkseg><trkpt lat="not-a-number" lon="also-bad"/></trkseg></trk></gpx>"#,
+        ),
+        (
+            "missing-lat.gpx",
+            r#"<gpx><trk><trkseg><trkpt lon="4.4"/></trkseg></trk></gpx>"#,
+        ),
+        (
+            "out-of-range.gpx",
+            r#"<gpx><trk><trkseg><trkpt lat="91" lon="200"/></trkseg></trk></gpx>"#,
+        ),
+    ];
+    for (name, xml) in cases {
+        let input = dir.path().join(name);
+        fs::write(&input, xml).unwrap();
+        gpx_cli_cmd()
+            .args(["info", input.to_str().unwrap()])
+            .assert()
+            .code(exit_code::INVALID_INPUT);
+        let output = dir.path().join(format!("out-{name}"));
+        gpx_cli_cmd()
+            .args([
+                "export",
+                input.to_str().unwrap(),
+                "-o",
+                output.to_str().unwrap(),
+            ])
+            .assert()
+            .code(exit_code::INVALID_INPUT);
+        assert!(!output.exists(), "export must not write {name}");
+    }
 }

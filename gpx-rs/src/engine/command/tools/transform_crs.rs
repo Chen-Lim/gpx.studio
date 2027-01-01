@@ -230,6 +230,73 @@ mod tests {
     }
 
     #[test]
+    fn shenzhen_and_zhuhai_round_trip_without_mixed_coordinates() {
+        const BORDER_GPX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test">
+  <trk><trkseg>
+    <trkpt lat="22.5360" lon="114.1178"/>
+    <trkpt lat="22.5370" lon="114.1178"/>
+    <trkpt lat="22.5317" lon="114.1178"/>
+    <trkpt lat="22.5200" lon="114.0750"/>
+    <trkpt lat="22.2130" lon="113.5490"/>
+    <trkpt lat="22.5281800" lon="114.1135146"/>
+  </trkseg></trk>
+</gpx>"#;
+        let mut fx = Fixture::default();
+        Load {
+            data: BORDER_GPX.as_bytes(),
+            name: "border",
+        }
+        .apply(&mut fx.state())
+        .unwrap();
+        let id = fx.order.0[0];
+        fx.selection = Selection::File {
+            file_ids: HashSet::from([id]),
+        };
+        let before: Vec<(f64, f64)> = fx.files[&id].trk[0].trkseg[0]
+            .iter()
+            .map(|p| (p.coordinates.lng, p.coordinates.lat))
+            .collect();
+
+        TransformCrs {
+            from: LocalCrs::Wgs84,
+            to: LocalCrs::Gcj02,
+            mask: ConversionMask::mainland_default(),
+        }
+        .apply(&mut fx.state())
+        .unwrap();
+        let after_fwd: Vec<(f64, f64)> = fx.files[&id].trk[0].trkseg[0]
+            .iter()
+            .map(|p| (p.coordinates.lng, p.coordinates.lat))
+            .collect();
+        for (i, (before, after)) in before.iter().zip(after_fwd.iter()).enumerate() {
+            if i == 5 {
+                assert_eq!(after, before, "Lo Wu must stay WGS84");
+            } else {
+                assert_ne!(after, before, "mainland point {i} must convert");
+            }
+        }
+
+        TransformCrs {
+            from: LocalCrs::Gcj02,
+            to: LocalCrs::Wgs84,
+            mask: ConversionMask::mainland_default(),
+        }
+        .apply(&mut fx.state())
+        .unwrap();
+        for (i, point) in fx.files[&id].trk[0].trkseg[0].iter().enumerate() {
+            let (lng, lat) = before[i];
+            assert!(
+                (point.coordinates.lng - lng).abs() < 1e-8
+                    && (point.coordinates.lat - lat).abs() < 1e-8,
+                "point {i} round-trip ({}, {}) vs ({lng}, {lat})",
+                point.coordinates.lng,
+                point.coordinates.lat
+            );
+        }
+    }
+
+    #[test]
     fn track_selection_does_not_move_waypoints() {
         let (mut fx, id) = loaded();
         let trk_id = fx.files[&id].trk[0].id;

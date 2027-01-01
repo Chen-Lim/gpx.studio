@@ -40,23 +40,36 @@ pub const DEFAULT_CHINA_MASK: CrsBBox = CrsBBox {
     north: 55.8271,
 };
 
-/// Hong Kong SAR. North edge stays south of Futian (about 22.541 N) and still covers the
-/// East Rail sample, including Lo Wu (22.528 N). Sha Tau Kok sits on the fuzzy border and
-/// is left to `--mask-bbox` / `--exclude-bbox`.
+/// Most of Hong Kong SAR, south of the Shenzhen River corridor. The north edge stays
+/// below Huanggang / Lok Ma Chau so those mainland points convert. Lo Wu sits further
+/// north and is covered by [`HONG_KONG_LOWU_EXCLUSION`]. Sha Tau Kok is left to
+/// `--mask-bbox` / `--exclude-bbox`.
 pub const HONG_KONG_EXCLUSION: CrsBBox = CrsBBox {
     west: 113.825,
     south: 22.143,
     east: 114.442,
-    north: 22.535,
+    north: 22.515,
+};
+
+/// Lo Wu and the northern East Rail sample (highest latitude 22.52818 N). The north
+/// edge stays south of Shenzhen Luohu (about 22.532 N) and of Luohu after the GCJ-02
+/// southward shift (about 22.529 N), so a WGS84→GCJ-02→WGS84 round trip still converts
+/// Luohu. The west edge stays east of Huanggang (about 114.075 E).
+pub const HONG_KONG_LOWU_EXCLUSION: CrsBBox = CrsBBox {
+    west: 114.100,
+    south: 22.515,
+    east: 114.130,
+    north: 22.5286,
 };
 
 /// Macau, including the peninsula, Taipa and Coloane. North edge stays south of Gongbei
-/// (about 22.216 N) so the Zhuhai port converts by default.
+/// (about 22.216 N) and of Zhuhai 22.213 N after the GCJ-02 southward shift (about
+/// 22.210 N), so a round trip does not skip that mainland point.
 pub const MACAU_EXCLUSION: CrsBBox = CrsBBox {
     west: 113.528,
     south: 22.076,
     east: 113.610,
-    north: 22.212,
+    north: 22.2095,
 };
 
 /// Taiwan main island and Penghu. Kinmen and Matsu sit on the Fujian coast and are left to
@@ -69,8 +82,12 @@ pub const TAIWAN_EXCLUSION: CrsBBox = CrsBBox {
 };
 
 /// Default exclusions: Hong Kong, Macau and Taiwan stay WGS84 unless the caller forces a mask.
-pub const DEFAULT_HMT_EXCLUSIONS: [CrsBBox; 3] =
-    [HONG_KONG_EXCLUSION, MACAU_EXCLUSION, TAIWAN_EXCLUSION];
+pub const DEFAULT_HMT_EXCLUSIONS: [CrsBBox; 4] = [
+    HONG_KONG_EXCLUSION,
+    HONG_KONG_LOWU_EXCLUSION,
+    MACAU_EXCLUSION,
+    TAIWAN_EXCLUSION,
+];
 
 /// Which points a conversion is allowed to move.
 #[derive(Debug, Clone, PartialEq)]
@@ -265,10 +282,28 @@ mod tests {
         assert!(mask.should_convert(116.397428, 39.90923));
         // Shenzhen Futian is mainland and must convert by default.
         assert!(mask.should_convert(114.0514, 22.5408));
+        // Shenzhen Luohu and Huanggang sit north of the main Hong Kong box.
+        assert!(mask.should_convert(114.1178, 22.5317));
+        assert!(mask.should_convert(114.0750, 22.5200));
         // Zhuhai Gongbei is mainland and must convert by default.
         assert!(mask.should_convert(113.549, 22.216));
+        assert!(mask.should_convert(113.5490, 22.2130));
         // Tokyo is outside the China rectangle.
         assert!(!mask.should_convert(139.767, 35.681));
+        // After WGS84→GCJ-02 the same mainland points must still convert back.
+        for (lng, lat) in [
+            (114.1178, 22.5317),
+            (114.0750, 22.5200),
+            (114.1178, 22.5360),
+            (114.1178, 22.5370),
+            (113.5490, 22.2130),
+        ] {
+            let (gcj_lng, gcj_lat) = wgs84_to_gcj02(lng, lat);
+            assert!(
+                mask.should_convert(gcj_lng, gcj_lat),
+                "GCJ-02 ({gcj_lng}, {gcj_lat}) from WGS84 ({lng}, {lat}) must convert back"
+            );
+        }
     }
 
     #[test]

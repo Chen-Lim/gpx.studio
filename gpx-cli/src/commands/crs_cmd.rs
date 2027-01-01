@@ -320,6 +320,14 @@ mod tests {
 </gpx>"#;
 
     #[test]
+    fn default_mask_converts_luohu_and_huanggang() {
+        let mask = ConversionMask::mainland_default();
+        assert!(mask.should_convert(114.1178, 22.5317));
+        assert!(mask.should_convert(114.0750, 22.5200));
+        assert!(!mask.should_convert(114.1135146, 22.5281800));
+    }
+
+    #[test]
     fn converts_beijing_and_skips_hong_kong() {
         let (mut engine, file_id) = load_single_file_from_bytes(MIXED, "mixed").unwrap();
         gpx_cmd::select(&mut engine, &[file_id], gpx_engine::SelectMode::Replace);
@@ -352,7 +360,7 @@ mod tests {
         // Futian converts, and so does Lo Wu unless the caller adds --exclude-bbox.
         assert!(mask.should_convert(114.0514, 22.5408));
         assert!(mask.should_convert(114.1135146, 22.5281800));
-        let hong_kong = BBox::new(113.825, 22.143, 114.442, 22.535).unwrap();
+        let hong_kong = BBox::new(113.825, 22.143, 114.442, 22.530).unwrap();
         let masked = mask_from_args(Some(shenzhen), &[hong_kong], false);
         assert!(masked.should_convert(114.0514, 22.5408));
         assert!(!masked.should_convert(114.1135146, 22.5281800));
